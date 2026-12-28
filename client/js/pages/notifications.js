@@ -5,13 +5,14 @@
 
 import { store } from '../core/store.js';
 import { notificationItemHtml, renderMarkAllButton, markAllNotificationsReadWithFeedback } from '../core/shell.js';
+import { hasRouterAccess } from '../utils/roles.js';
 import { labelNotificationCategory } from '../utils/formatters.js';
 import { icon, esc, pageHeader, emptyState, isDeviceUp } from '../utils/ui.js';
 
 const CATEGORIES = ['ONU_OFFLINE', 'OLT_DISCONNECT', 'ROUTER_DISCONNECT', 'PPPOE_DISCONNECT'];
 
 export function renderNotificationsPage({ appView }) {
-    const isTechnician = ['technician', 'lead-technician'].includes(store.currentUser?.role);
+    const isTechnician = !hasRouterAccess(store.currentUser);
     let tab = 'recent';
     let category = 'all';
     let state = 'all';           // all | active | resolved | unread

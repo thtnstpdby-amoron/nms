@@ -131,7 +131,7 @@ router.post('/olts/:oltId/onus/:onuIndex/web', requireApiAuth, async (req, res) 
     const { oltId, onuIndex } = req.params;
     const olt = loadOlt(oltId, req, res);
     if (!olt) return;
-    if (req.session.role === 'viewer') return res.status(403).json({ error: 'Your role cannot open ONU web pages.' });
+    if (['viewer', 'billing'].includes(req.session.role)) return res.status(403).json({ error: 'Your role cannot open ONU web pages.' });
     if (!onuHistory.isValidOnuIndex(onuIndex)) return res.status(400).json({ error: 'Invalid ONU index.' });
 
     try {

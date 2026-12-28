@@ -1,9 +1,9 @@
-
+const { hasRouterAccess } = require('./roles.js');
 
 function canSeeDevice(session, deviceType, area) {
     if (!session) return false;
 
-    if (deviceType === 'router' && (session.role === 'technician' || session.role === 'lead-technician')) {
+    if (deviceType === 'router' && !hasRouterAccess(session.role)) {
         return false;
     }
 

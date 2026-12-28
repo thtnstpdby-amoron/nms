@@ -11,7 +11,7 @@ appView.innerHTML = `
     <div class="auth-screen">
         <aside class="auth-aside" aria-hidden="true">
             <div class="auth-aside-inner">
-                <div class="auth-brand"><span class="brand-mark">${BRAND_MARK}</span><span>ZTE C300 Manager</span></div>
+                <div class="auth-brand"><span class="brand-mark">${BRAND_MARK}</span><span>NMS</span></div>
                 <div class="auth-pitch">
                     <h2>Network operations, in one place.</h2>
                     <p>Monitor OLTs and ONUs in real time, provision and configure subscribers with a reviewed command preview, and keep a full audit trail of every change.</p>
@@ -28,7 +28,7 @@ appView.innerHTML = `
         <main class="auth-main">
             <button type="button" class="icon-btn auth-theme" id="auth-theme" aria-label="Toggle theme"></button>
             <form id="login-form" class="auth-card" novalidate>
-                <div class="auth-brand auth-brand-mobile"><span class="brand-mark">${BRAND_MARK}</span><span>ZTE C300 Manager</span></div>
+                <div class="auth-brand auth-brand-mobile"><span class="brand-mark">${BRAND_MARK}</span><span>NMS</span></div>
                 <div class="auth-head">
                     <h1 class="auth-title">Sign in</h1>
                     <p class="auth-subtitle">Use the account your administrator created for you.</p>
@@ -50,6 +50,7 @@ appView.innerHTML = `
                 <div id="login-error" class="auth-error" role="alert"></div>
 
                 <button type="submit" id="login-submit" class="btn btn-primary btn-lg btn-block">Sign in</button>
+                <p class="text-sm text-muted text-center">${icon('download', { size: 14 })} <a href="/app/nms.apk" download>Get the Android app</a></p>
             </form>
         </main>
     </div>

@@ -192,6 +192,8 @@ export const store = {
             window.dispatchEvent(new CustomEvent('trigger-toast-alert', {
                 detail: payload.data
             }));
+        } else if (payload.type === 'notification-job') {
+            window.dispatchEvent(new CustomEvent('nms-job', { detail: payload.data }));
         } else if (payload.type === 'notification-resolved') {
 
             const existing = this.notifications.find(n => n.id === payload.data.id);

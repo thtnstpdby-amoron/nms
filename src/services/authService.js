@@ -21,6 +21,7 @@ const ROLES = {
     VIEWER: 'viewer',
     TECHNICIAN: 'technician',
     LEAD_TECHNICIAN: 'lead-technician',
+    BILLING: 'billing',
     ADMIN: 'admin',
     SUPER_ADMIN: 'SA(HAL)',
 };

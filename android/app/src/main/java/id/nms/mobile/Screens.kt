@@ -19,6 +19,12 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
     private class Sample(val t: Long, val rx: Double, val tx: Double)
     private val samples = ArrayDeque<Sample>()
     private var traffic: FrameLayout? = null
+    /** Technicians see first what needs them. */
+    private val technician get() = Roles.isTechnician(role)
+    private val problems = Data { api("GET", "/api/problems") }
+    private val jobs = Data { api("GET", "/api/jobs?mine=1").optJSONArray("jobs").map { it }.filter(::jobOpen) }
+    override val poll get() = technician
+    override fun refresh() { if (technician) { problems.load(); jobs.load() } }
 
     override val subtitle get() = when (LocalTime.now().hour) {
         in 4..10 -> tr("Good morning, %s", session.username)
@@ -29,7 +35,7 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
 
     private val routers get() = if (Roles.canSeeRouters(role)) live.routers else null
 
-    override fun state() = listOf(live.olts, routers?.map { it.id to it.status }, live.alerts)
+    override fun state() = listOf(live.olts, routers?.map { it.id to it.status }, live.alerts, problems.state, jobs.state)
 
     override fun update() {
         super.update()
@@ -48,6 +54,7 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
     override fun build() {
         traffic = null
         val olts = live.olts ?: return add(busy())
+        if (technician) return buildForTechnician(olts)
         val total = olts.sumOf { it.total }
         val online = olts.sumOf { it.online }
         val offline = olts.sumOf { it.offline }
@@ -90,6 +97,37 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
             heading(tr("Latest alerts"))
             add(group(live.alerts.take(4).map { alertRow(it) }))
         }
+    }
+
+    private fun buildForTechnician(olts: List<Olt>) {
+        val mine = jobs.value.orEmpty()
+        if (mine.isNotEmpty()) {
+            heading(tr("My jobs"), ui.pill("Beta", colors.primary))
+            add(group(mine.take(3).map { jobRow(it, who = false) }))
+            if (mine.size > 3) add(ui.button(tr("Show all %d", mine.size)) { app.push(WorkJobsScreen(app)) })
+        }
+
+        heading(tr("Problems now"))
+        val p = problems.value
+        if (p == null) add(problems.placeholder()) else {
+            if (problems.error != null) add(ui.note(tr("This list may be old: %s", problems.error), colors.warning))
+            p.optJSONArray("olts").map { it }.forEach { o -> add(ui.note(tr("%s does not answer. Its ONUs are not known.", o.optString("name")), colors.danger, R.drawable.ic_olt)) }
+            val counts = p.optJSONObject("counts") ?: JSONObject()
+            add(ui.grid(Problem.entries.map { k ->
+                val n = counts.optInt(k.key)
+                tile(k.icon, "$n", k.label, if (n > 0) k.color(colors) else colors.success) { app.push(ProblemsScreen(app, k)) }
+            }, 2))
+            val list = p.optJSONArray("onus").map { it }
+            if (list.isNotEmpty()) {
+                add(group(list.take(8).map { problemRow(it) }))
+                if (list.size > 8) add(ui.button(tr("Show all %d", Problem.entries.sumOf { counts.optInt(it.key) })) { app.push(ProblemsScreen(app, null)) })
+            } else if (olts.isNotEmpty() && p.optJSONArray("olts").map { it }.isEmpty()) add(ui.empty(tr("No problems"), tr("Everything looks fine."), R.drawable.ic_check_circle, colors.success))
+        }
+
+        heading("OLT")
+        if (olts.isEmpty()) add(ui.empty(tr("No OLTs"), tr("No OLTs are assigned to your areas."), R.drawable.ic_olt))
+        olts.sortedBy { isUp(it.status) }.take(6).forEach { add(oltCard(it), 10) }
+        if (olts.size > 6) add(ui.button(tr("Show all %d", olts.size)) { app.select(Tab.OLTS) })
     }
 
     private fun tile(icon: Int, value: String, label: String, color: Int, onClick: () -> Unit): View =
@@ -148,6 +186,13 @@ class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {
     override fun build() {
         val areas = if (role == Roles.SUPER_ADMIN) tr("All areas") else session.areas.joinToString().ifEmpty { tr("No areas") }
         add(ui.surface(ui.row(ui.badge(R.drawable.ic_user, colors.primary, 52), ui.column(ui.text(session.username, 18f, bold = true), ui.text(Roles.label(role), 14f, colors.muted), ui.text(areas, 13f, colors.muted), gap = 2), grow = setOf(1), gap = 14)))
+        val work = listOfNotNull(
+            Row(tr("Jobs"), tr("Beta: new, may still change"), icon = R.drawable.ic_list) { app.push(WorkJobsScreen(app)) }.takeIf { Roles.canSeeJobs(role) },
+            Row(tr("Service plans"), tr("Plans, prices and which ONU has which"), icon = R.drawable.ic_tag) { app.push(PlansScreen(app)) }.takeIf { Roles.canManagePlans(role) })
+        if (work.isNotEmpty()) {
+            heading(tr("Work"))
+            add(group(work))
+        }
         if (admin) {
             heading(tr("Administration"))
             add(group(listOf(

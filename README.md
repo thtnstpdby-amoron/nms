@@ -1,4 +1,4 @@
-# ZTE C300 OLT Manager
+# NMS (Network Management System)
 
 A network management system (NMS) for ZTE ZXA10 C300 GPON OLTs, plus MikroTik
 router management, built for a single-administrator ISP operations team.

@@ -36,6 +36,7 @@ or need to change something after install.
 | `ONU_WEB_URL` | For "Open web page" of an ONU | Public address of the ONU web gateway, `https://<domain>:8443` in the installer's Caddy setup. Empty: the feature is off. The server needs a route to the customer addresses. |
 | `ONU_WEB_PORT` | No | Local port of that gateway. Default `8082`; it listens on 127.0.0.1 only. |
 | `ONU_WEB_ACCESS_RANGES` | No | Which addresses may open the web page of an ONU registered with the older "flow" template and the standard security settings. One or more ranges, separated by commas: `203.0.113.0/24`, `203.0.113.10-203.0.113.20` or a single address, up to 20. Default: `172.16.0.0-172.16.254.254,192.168.0.0-192.168.254.254`. The installer adds the addresses of this server, which "Open web page" needs. Restart after a change. Used for new registrations; an existing ONU keeps its list until the security setting is turned off and on again. |
+| `BILLING_CURRENCY` | No | Currency of the service plan prices, as a three-letter code. Default `IDR`. Changing it does not convert prices. |
 | `BACKUP_DIR` | No | Where database/config backups are written and read from. Defaults to `<install dir>/backups`. |
 | `BACKUP_SCHEDULE_MS` | No | Interval in milliseconds for automatic scheduled backups (in addition to on-demand "Create Backup Now" from the UI). `0` or unset disables the schedule. |
 

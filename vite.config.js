@@ -55,9 +55,9 @@ export default defineConfig({
       },
 
       manifest: {
-        name: 'ZTE C300 Manager',
-        short_name: 'C300 Manager',
-        description: 'ZTE C300 OLT, ONU and MikroTik network operations',
+        name: 'NMS',
+        short_name: 'NMS',
+        description: 'Network Management System: OLTs, ONUs, FTTH map and MikroTik routers',
         theme_color: '#2563EB',
         background_color: '#F5F7FB',
         display: 'standalone',

@@ -1,6 +1,7 @@
 const webpush = require('web-push');
 const { pool } = require('../db/pool.js');
 const logger = require('../utils/logger.js');
+const { NO_ROUTER_ROLES } = require('../utils/roles.js');
 
 const publicKey = process.env.VAPID_PUBLIC_KEY;
 const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -65,7 +66,8 @@ async function removeSubscription(endpoint) {
     );
 }
 
-async function sendNotification(payload, { deviceType = null, area = null } = {}) {
+/** To everyone who may see the device, or with `userId` to that user only. */
+async function sendNotification(payload, { deviceType = null, area = null, userId = null } = {}) {
     if (!publicKey || !privateKey) {
         logger.warn('PUSH', 'Skipped sending push -- VAPID keys are not configured.');
         return;
@@ -79,10 +81,10 @@ async function sendNotification(payload, { deviceType = null, area = null } = {}
             ps.keys
         FROM push_subscriptions ps
         JOIN users u ON u.id = ps.user_id
-        WHERE
+        WHERE ($4::int IS NULL OR u.id = $4) AND (
             $1::text IS NULL
             OR (
-                NOT ($1::text = 'router' AND u.role IN ('technician', 'lead-technician'))
+                NOT ($1::text = 'router' AND u.role = ANY($3::text[]))
                 AND (
                     u.role = 'SA(HAL)'
                     OR (
@@ -96,8 +98,9 @@ async function sendNotification(payload, { deviceType = null, area = null } = {}
                     )
                 )
             )
+        )
         `,
-        [deviceType, area]
+        [deviceType, area, NO_ROUTER_ROLES, userId]
     );
 
     const message = JSON.stringify(payload);

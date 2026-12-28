@@ -20,6 +20,10 @@ import { store } from './store.js';
 import { renderOltPonParametersPage } from '../pages/olt-pon-parameters.js';
 import { renderPonGridPage } from '../pages/pon-grid.js';
 import { renderOltListPage } from '../pages/olt-list.js';
+import { renderMapEntryPage } from '../pages/map-entry.js';
+import { renderServicePlansPage } from '../pages/service-plans.js';
+import { renderJobsPage } from '../pages/jobs.js';
+import { renderAndroidAppPage } from '../pages/android-app.js';
 import { renderRoutersPage } from '../pages/routers.js';
 import { renderNotificationsPage } from '../pages/notifications.js';
 import { mountShell, updateShell } from './shell.js';
@@ -36,6 +40,10 @@ const routes = {
     '#/activity-log': renderActivityLogPage,
     '#/backup': renderBackupPage,
     '#/olts': renderOltListPage,
+    '#/map': renderMapEntryPage,
+    '#/plans': renderServicePlansPage,
+    '#/jobs': renderJobsPage,
+    '#/app': renderAndroidAppPage,
     '#/routers': renderRoutersPage,
     '#/notifications': renderNotificationsPage,
 };

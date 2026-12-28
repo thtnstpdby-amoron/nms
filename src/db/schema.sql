@@ -956,3 +956,50 @@ CREATE TABLE IF NOT EXISTS app_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_sessions (user_id);
+
+
+-- Service plans (billing). The price belongs to the plan, per month; every ONU
+-- can have one plan. The currency is a setting (BILLING_CURRENCY).
+CREATE TABLE IF NOT EXISTS service_plans (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 64),
+    description TEXT CHECK (description IS NULL OR length(description) <= 500),
+    download_mbps NUMERIC(10, 2) CHECK (download_mbps IS NULL OR download_mbps > 0),
+    upload_mbps NUMERIC(10, 2) CHECK (upload_mbps IS NULL OR upload_mbps > 0),
+    price NUMERIC(14, 2) NOT NULL CHECK (price >= 0),
+    active BOOLEAN NOT NULL DEFAULT TRUE,       -- FALSE: kept by its ONUs, not offered any more
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_service_plans_name ON service_plans (lower(name));
+
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS service_plan_id INTEGER REFERENCES service_plans (id) ON DELETE RESTRICT;
+ALTER TABLE onus ADD COLUMN IF NOT EXISTS service_plan_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_onus_service_plan ON onus (service_plan_id) WHERE service_plan_id IS NOT NULL;
+
+
+-- Jobs for technicians (beta).
+CREATE TABLE IF NOT EXISTS jobs (
+    id SERIAL PRIMARY KEY,
+    title TEXT NOT NULL CHECK (btrim(title) <> '' AND length(title) <= 120),
+    description TEXT CHECK (description IS NULL OR length(description) <= 2000),
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'urgent')),
+    status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'in_progress', 'done', 'cancelled')),
+    due_on DATE,
+    -- olt_id is the oltlist.json id: no FK is possible.
+    olt_id TEXT,
+    onu_index TEXT CHECK (onu_index IS NULL OR olt_id IS NOT NULL),
+    onu_name TEXT,
+    assigned_to INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    assigned_name TEXT NOT NULL,                -- kept when the account is deleted
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    created_name TEXT NOT NULL,
+    result_note TEXT CHECK (result_note IS NULL OR length(result_note) <= 2000),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_assigned ON jobs (assigned_to, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC);

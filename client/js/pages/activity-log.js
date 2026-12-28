@@ -26,7 +26,9 @@ const CATEGORY_LABEL = {
     OLT: 'OLT',
     ONU: 'ONU',
     TOPOLOGY: 'Topology',
-    FTTH: 'FTTH'
+    FTTH: 'FTTH',
+    BILLING: 'Billing',
+    JOB: 'Jobs'
 };
 
 const ACTION_LABEL = {

@@ -10,13 +10,13 @@ class RolesTest {
     private fun modules(role: String, vendor: String = Roles.ZTE) = Roles.oltModules(role, vendor)
 
     @Test fun techniciansHaveNoRouters() {
-        for (role in listOf(Roles.TECHNICIAN, Roles.LEAD_TECHNICIAN)) assertFalse(Tab.ROUTERS in Roles.tabs(role))
+        for (role in listOf(Roles.TECHNICIAN, Roles.LEAD_TECHNICIAN, Roles.BILLING)) assertFalse(Tab.ROUTERS in Roles.tabs(role))
         for (role in listOf(Roles.VIEWER, Roles.ADMIN, Roles.SUPER_ADMIN)) assertTrue(Tab.ROUTERS in Roles.tabs(role))
     }
 
     @Test fun oltPagesPerRole() {
         val everyone = listOf(Module.ONUS, Module.MAP)
-        for (role in listOf(Roles.VIEWER, Roles.TECHNICIAN, "something new")) assertEquals(everyone, modules(role))
+        for (role in listOf(Roles.VIEWER, Roles.TECHNICIAN, Roles.BILLING, "something new")) assertEquals(everyone, modules(role))
         assertEquals(everyone + Module.TOPOLOGY, modules(Roles.LEAD_TECHNICIAN))
         for (role in listOf(Roles.ADMIN, Roles.SUPER_ADMIN)) {
             assertEquals(Module.entries, modules(role))

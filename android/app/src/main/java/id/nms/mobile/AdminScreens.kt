@@ -25,7 +25,7 @@ class UsersScreen(app: MainActivity) : PageScreen(app, tr("Users")) {
         val old = u?.optString("role")
         val superAdmin = role == Roles.SUPER_ADMIN
         val self = u?.optString("username").equals(session.username, ignoreCase = true)
-        val roles = listOfNotNull(Roles.ADMIN.takeIf { superAdmin || old == it }, Roles.LEAD_TECHNICIAN, Roles.TECHNICIAN, Roles.VIEWER)
+        val roles = listOfNotNull(Roles.ADMIN.takeIf { superAdmin || old == it }, Roles.LEAD_TECHNICIAN, Roles.TECHNICIAN, Roles.BILLING, Roles.VIEWER)
         val id = u?.optLong("id")
         val fields = ArrayList<Field>()
         fields += Field("username", tr("Username"), value = u?.optString("username") ?: "", required = true)

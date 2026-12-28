@@ -10,7 +10,7 @@ import { store } from './store.js';
 import { logout } from './auth.js';
 import { getThemePreference, setThemePreference } from './theme.js';
 import { playNotificationSound } from './sound.js';
-import { hasAdminPrivileges, canEditTopology, roleLabel } from '../utils/roles.js';
+import { hasAdminPrivileges, canEditTopology, hasRouterAccess, canManagePlans, canSeeJobs, roleLabel } from '../utils/roles.js';
 import { labelNotificationCategory, formatDowntime } from '../utils/formatters.js';
 import {
     icon, esc, BRAND_MARK, bindDropdown, toast, installTooltips,
@@ -31,7 +31,7 @@ let current = { path: '#/', params: new URLSearchParams(), oltId: null, routerId
 /* --------------------------------------------------------------- roles */
 const user = () => store.currentUser;
 const isAdmin = () => hasAdminPrivileges(user());
-const isTech = () => ['technician', 'lead-technician'].includes(user()?.role);
+const noRouters = () => !hasRouterAccess(user());
 
 /* ------------------------------------------------------- route parsing */
 export function parseRoute(hash = window.location.hash || '#/') {
@@ -90,7 +90,7 @@ function routerModules(routerId) {
     ];
 }
 
-function activeOltId() {
+export function activeOltId() {
     if (current.oltId) return current.oltId;
     const saved = localStorage.getItem(ACTIVE_OLT_KEY);
     const olts = store.olts || [];
@@ -129,16 +129,17 @@ function saveGroupState() {
     try { localStorage.setItem(GROUPS_KEY, JSON.stringify(groupState)); } catch { /* storage full or blocked */ }
 }
 
-const OLT_PAGES = ['olts', 'olt-details', 'pon-grid', 'discovery', 'register', 'topology', 'map', 'pon-parameters', 'config-log', 'onu-details', 'onu-config'];
+const OLT_PAGES = ['olts', 'olt-details', 'pon-grid', 'discovery', 'register', 'topology', 'pon-parameters', 'config-log', 'onu-details', 'onu-config'];
 const ROUTER_PAGES = ['router-details', 'pppoe', 'ip-addresses'];
 const NAV_GROUP_PAGES = {
-    overview: ['dashboard', ''],
+    overview: ['dashboard', '', 'map'],
     olt: OLT_PAGES,
     'olt-provisioning': ['discovery', 'register', 'olt-details', 'onu-details', 'onu-config'],
-    'olt-monitoring': ['pon-grid', 'topology', 'map', 'pon-parameters'],
+    'olt-monitoring': ['pon-grid', 'topology', 'pon-parameters'],
     network: ['routers', ...ROUTER_PAGES],
-    operations: ['notifications', 'activity-log', 'backup'],
-    system: ['my-account', 'users', 'areas']
+    billing: ['plans'],
+    operations: ['notifications', 'jobs', 'activity-log', 'backup'],
+    system: ['my-account', 'users', 'areas', 'app']
 };
 
 export function navGroupsForPage(page) {
@@ -211,6 +212,8 @@ function navHtml() {
     groups.push(navSection({
         key: 'overview', label: 'Overview',
         body: navItem({ href: '#/', label: 'Dashboard', iconName: 'dashboard', active: page === 'dashboard' || page === '' })
+            // Always listed, also before an OLT exists or is selected.
+            + navItem({ href: '#/map', label: 'FTTH Map', iconName: 'mapPin', active: page === 'map' })
     }));
 
     // OLT Devices stays the entry point; the per-OLT pages are split into two
@@ -224,7 +227,7 @@ function navHtml() {
         });
         const pick = keys => keys.map(k => byKey[k]).filter(Boolean);
         const prov = pick(['discovery', 'register', 'olt-details']);
-        const mon = pick(['pon-grid', 'topology', 'map', 'pon-parameters']);
+        const mon = pick(['pon-grid', 'topology', 'pon-parameters']);
         if (prov.length) oltItems += navSection({ key: 'olt-provisioning', label: 'Provisioning', sub: true, body: prov.map(item).join('') });
         if (mon.length) oltItems += navSection({ key: 'olt-monitoring', label: 'Monitoring & Topology', sub: true, body: mon.map(item).join('') });
         if (byKey['config-log']) oltItems += item(byKey['config-log']);
@@ -233,7 +236,7 @@ function navHtml() {
     }
     groups.push(navSection({ key: 'olt', label: 'OLT Management', body: oltItems }));
 
-    if (!isTech()) {
+    if (!noRouters()) {
         let netItems = navItem({ href: '#/routers', label: 'Routers', iconName: 'router', active: page === 'routers' });
         if (router) {
             netItems += routerModules(router.id).map(m => navItem({
@@ -243,12 +246,20 @@ function navHtml() {
         groups.push(navSection({ key: 'network', label: 'Network Services', body: netItems }));
     }
 
+    if (canManagePlans(user())) {
+        groups.push(navSection({
+            key: 'billing', label: 'Billing',
+            body: navItem({ href: '#/plans', label: 'Service Plans', iconName: 'tag', active: page === 'plans' })
+        }));
+    }
+
     const unread = store.unreadCount || 0;
     groups.push(navSection({
         key: 'operations', label: 'Operations',
         badge: unread, // shown on the header only while the section is closed (CSS)
         body: `
             ${navItem({ href: '#/notifications', label: 'Notifications', iconName: 'bell', active: page === 'notifications', badge: unread })}
+            ${canSeeJobs(user()) ? navItem({ href: '#/jobs', label: 'Jobs (Beta)', iconName: 'list', active: page === 'jobs' }) : ''}
             ${isAdmin() ? navItem({ href: '#/activity-log', label: 'Activity Log', iconName: 'activity', active: page === 'activity-log' }) : ''}
             ${isAdmin() ? navItem({ href: '#/backup', label: 'Backup & Restore', iconName: 'archive', active: page === 'backup' }) : ''}`
     }));
@@ -258,7 +269,8 @@ function navHtml() {
         body: `
             ${navItem({ href: '#/my-account', label: 'My Account', iconName: 'user', active: page === 'my-account' })}
             ${isAdmin() ? navItem({ href: '#/users', label: 'User Management', iconName: 'users', active: page === 'users' }) : ''}
-            ${isAdmin() ? navItem({ href: '#/areas', label: 'Areas', iconName: 'mapPin', active: page === 'areas' }) : ''}`
+            ${isAdmin() ? navItem({ href: '#/areas', label: 'Areas', iconName: 'mapPin', active: page === 'areas' }) : ''}
+            ${navItem({ href: '#/app', label: 'Android App', iconName: 'download', active: page === 'app' })}`
     }));
 
     return groups.join('');
@@ -345,6 +357,7 @@ function crumbs() {
         list.push({ label: { 'router-details': 'Interfaces', pppoe: 'PPPoE', 'ip-addresses': 'IP Addresses' }[p] });
     } else {
         const LABELS = {
+            map: ['Overview', 'FTTH Map'], plans: ['Billing', 'Service Plans'], jobs: ['Operations', 'Jobs'], app: ['System', 'Android App'],
             notifications: ['Operations', 'Notifications'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'],
             'my-account': ['System', 'My Account'], users: ['System', 'User Management'], areas: ['System', 'Areas']
         };
@@ -367,7 +380,7 @@ function renderCrumbs() {
     const html = crumbs();
     if (el._last !== html) { el._last = html; el.innerHTML = html; }
     const lastLabel = el.querySelector('.crumb-current')?.textContent;
-    document.title = lastLabel ? `${lastLabel} · ZTE C300 Manager` : 'ZTE C300 Manager';
+    document.title = lastLabel ? `${lastLabel} · NMS` : 'NMS';
 }
 
 /* ------------------------------------------------------- connection */
@@ -488,10 +501,14 @@ function paletteEntries(query) {
 
     const pages = [
         { label: 'Dashboard', href: '#/', icon: 'dashboard' },
+        { label: 'FTTH Map', href: '#/map', icon: 'mapPin' },
         { label: 'OLT Devices', href: '#/olts', icon: 'olt' },
-        ...(!isTech() ? [{ label: 'Routers', href: '#/routers', icon: 'router' }] : []),
+        ...(!noRouters() ? [{ label: 'Routers', href: '#/routers', icon: 'router' }] : []),
         { label: 'Notifications', href: '#/notifications', icon: 'bell' },
         ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'Areas', href: '#/areas', icon: 'mapPin' }] : []),
+        ...(canManagePlans(user()) ? [{ label: 'Service Plans', href: '#/plans', icon: 'tag' }] : []),
+        ...(canSeeJobs(user()) ? [{ label: 'Jobs', href: '#/jobs', icon: 'list' }] : []),
+        { label: 'Android App', href: '#/app', icon: 'download' },
         { label: 'My Account', href: '#/my-account', icon: 'user' }
     ].filter(p => match(p.label)).map(p => ({ ...p, sub: 'Page' }));
     if (pages.length) groups.push(['Pages', pages]);
@@ -500,7 +517,7 @@ function paletteEntries(query) {
         .map(o => ({ label: o.name, sub: `${o.ip} · ${deviceStatusMeta(o.status).label}${o.area ? ` · ${o.area}` : ''}`, href: oltHref(o.id, 'details'), icon: 'olt' }));
     if (olts.length) groups.push(['OLT devices', olts]);
 
-    if (!isTech()) {
+    if (!noRouters()) {
         const routers = (store.routers || []).filter(r => match(r.name, r.ip, r.area)).slice(0, 6)
             .map(r => ({ label: r.name, sub: `${r.ip} · ${deviceStatusMeta(r.status).label}`, href: `#/router-details?id=${encodeURIComponent(r.id)}`, icon: 'router' }));
         if (routers.length) groups.push(['Routers', routers]);
@@ -607,7 +624,7 @@ export function mountShell() {
         <aside class="sidebar" aria-label="Main navigation">
             <a class="sidebar-brand" href="#/">
                 <span class="brand-mark">${BRAND_MARK}</span>
-                <span class="brand-text"><span class="brand-name">ZTE C300 Manager</span><span class="brand-sub">GPON Network Operations</span></span>
+                <span class="brand-text"><span class="brand-name">NMS</span><span class="brand-sub">Network Management System</span></span>
             </a>
             <div class="sidebar-context" hidden></div>
             <nav class="sidebar-nav"></nav>
@@ -729,6 +746,12 @@ export function mountShell() {
             timeout: 7000,
             iconHtml: icon(CAT_ICON[n.category] ?? 'bell', { size: 18 })
         });
+    });
+
+    // A job was given to this user, or changed (beta).
+    window.addEventListener('nms-job', (e) => {
+        playNotificationSound();
+        toast({ title: e.detail?.message ?? 'Jobs', message: e.detail?.title ?? '', tone: 'info', timeout: 7000, iconHtml: icon('list', { size: 18 }) });
     });
 
     store.subscribe(() => { renderNav(); renderCrumbs(); renderBell(); renderConn(); refreshContextSlots(); });

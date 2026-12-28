@@ -3,6 +3,7 @@ const oltStore = require('../olt/oltStore.js');
 const logger = require('../utils/logger.js');
 const { logActivity } = require('../services/activityLogger.js');
 const { stopAllForSession: stopAllPingsForSession } = require('../services/pingService.js');
+const { hasRouterAccess } = require('../utils/roles.js');
 const commandHandlers = require('./commands/index.js');
 
 const ADMIN_ONLY_ACTIONS = new Set([
@@ -120,8 +121,8 @@ async function authorizeCommand(cmd, session) {
     const { deviceType, deviceId } = resolveTargetDevice(cmd);
     if (!deviceType) return { allowed: true };
 
-    if (deviceType === 'router' && (session.role === 'technician' || session.role === 'lead-technician')) {
-        return { allowed: false, reason: 'TECHNICIAN_NO_ROUTER_ACCESS' };
+    if (deviceType === 'router' && !hasRouterAccess(session.role)) {
+        return { allowed: false, reason: 'ROLE_NO_ROUTER_ACCESS' };
     }
 
     if (session.role === 'SA(HAL)') {

@@ -97,9 +97,10 @@ class MapScreen(app: MainActivity, private val oltId: String) : Screen(app, tr("
     private var placing = false
     private var drawnFor: Any? = null
 
-    override val subtitle get() = live.olt(oltId)?.name ?: ""
+    /** With several OLTs the name is on the button that changes the OLT. */
+    override val subtitle get() = if (live.olts.orEmpty().size > 1) "" else live.olt(oltId)?.name ?: ""
     override val poll = true
-    override fun refresh() { if (config.value == null) config.load(); network.load() }
+    override fun refresh() { prefs.edit().putString("olt", oltId).apply(); if (config.value == null) config.load(); network.load() }
 
     override fun actions() = listOf(
         Action(R.drawable.ic_search, tr("Search")) { v ->
@@ -133,7 +134,7 @@ class MapScreen(app: MainActivity, private val oltId: String) : Screen(app, tr("
 
     override fun update() {
         view
-        val now = listOf(config.state, network.state, live.connected)
+        val now = listOf(config.state, network.state, live.connected, live.olts?.map { it.id to it.name })
         if (now == drawnFor) return
         drawnFor = now
         draw()
@@ -171,7 +172,9 @@ class MapScreen(app: MainActivity, private val oltId: String) : Screen(app, tr("
     private fun drawChips(base: List<Basemap>) {
         fun changed() { picked = null; draw() }
         chips.removeAllViews()
+        val olts = live.olts.orEmpty()
         chips.addView(ui.chips(listOfNotNull(
+            if (olts.size < 2) null else ui.chip(live.olt(oltId)?.name ?: "OLT", true, chevron = true) { v -> ui.menu(v, olts.map { o -> Item(o.name, R.drawable.ic_olt, selected = o.id == oltId) { if (o.id != oltId) app.replace(MapScreen(app, o.id)) } }) },
             if (base.size < 2) null else ui.chip(map.basemap?.label ?: tr("Map"), false, chevron = true) { v -> ui.menu(v, base.map { b -> Item(b.label, if (b.id == "satellite") R.drawable.ic_satellite else R.drawable.ic_map_pin, selected = b.id == map.basemap?.id) { prefs.edit().putString("basemap", b.id).apply(); draw() } }) },
             ui.chip(tr("Layers"), hiddenKinds.isNotEmpty(), chevron = true) { v -> layers(v) },
             ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> ui.menu(v, listOf(Item(tr("All areas"), selected = area == null) { area = null; changed() }) + network.value?.areas.orEmpty().map { a -> Item(a.optString("name"), selected = area == a.optString("name")) { area = a.optString("name"); changed() } }) },

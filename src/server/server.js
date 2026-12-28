@@ -21,6 +21,10 @@ const topologyRoutes = require('./routes/topology.js');
 const setupRoutes = require('./routes/setup.js');
 const backupRoutes = require('./routes/backup.js');
 const { createFtthRouter } = require('./routes/ftth.js');
+const { createBillingRouter } = require('./routes/billing.js');
+const { createJobsRouter } = require('./routes/jobs.js');
+const { createProblemsRouter } = require('./routes/problems.js');
+const { hasRouterAccess } = require('../utils/roles.js');
 const ftthService = require('../services/ftthService.js');
 require('../services/dataRetention.js');
 require('../services/onuMatchingService.js');
@@ -73,7 +77,7 @@ function broadcastState() {
     wss.clients.forEach(client => {
         if (client.readyState !== WebSocket.OPEN || !client.session) return;
 
-        const data = (client.session.role === 'technician' || client.session.role === 'lead-technician') ? [] : filterDevicesForSession(fullList, client.session);
+        const data = !hasRouterAccess(client.session.role) ? [] : filterDevicesForSession(fullList, client.session);
         client.send(JSON.stringify({ type: 'router-list', data }));
     });
 }
@@ -110,7 +114,11 @@ app.use('/api/topology', topologyRoutes);
 app.use('/setup/api', setupRoutes);
 app.use('/api/backup', backupRoutes);
 // FTTH Map: read-only view of the poll state already in memory.
-app.use('/api/ftth', createFtthRouter({ oltStore, ftthService, getOltConnection: (id) => activeOltConnections[id] }));
+const getOltConnection = (id) => activeOltConnections[id];
+app.use('/api/ftth', createFtthRouter({ oltStore, ftthService, getOltConnection }));
+app.use('/api/billing', createBillingRouter({ oltStore, deviceStore, getOltConnection }));
+app.use('/api/jobs', createJobsRouter({ oltStore, getOltConnection }));
+app.use('/api/problems', createProblemsRouter({ oltStore, getOltConnection }));
 
 app.get('/setup', (req, res) => {
     res.sendFile(path.join(__dirname, 'wizard', 'index.html'));
@@ -175,7 +183,7 @@ wss.on('connection', (ws, req) => {
         };
     }
 
-    const routerData = (ws.session.role === 'technician' || ws.session.role === 'lead-technician')
+    const routerData = !hasRouterAccess(ws.session.role)
         ? []
         : filterDevicesForSession(buildRouterListState(), ws.session);
     ws.send(JSON.stringify({ type: 'router-list', data: routerData }));

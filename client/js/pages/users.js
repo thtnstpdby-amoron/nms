@@ -110,12 +110,14 @@ export function renderUsersPage({ appView }) {
                 { value: 'viewer', label: 'Viewer' },
                 { value: 'technician', label: 'Technician (OLT view-only)' },
                 { value: 'lead-technician', label: 'Lead Technician (OLT view-only + topology edit)' },
+                { value: 'billing', label: 'Billing (service plans and prices)' },
                 { value: 'admin', label: 'Administrator' },
             ]
             : [
                 { value: 'viewer', label: 'Viewer' },
                 { value: 'technician', label: 'Technician (OLT view-only)' },
                 { value: 'lead-technician', label: 'Lead Technician (OLT view-only + topology edit)' },
+                { value: 'billing', label: 'Billing (service plans and prices)' },
             ];
 
         const fields = [

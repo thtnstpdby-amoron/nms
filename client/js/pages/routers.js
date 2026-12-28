@@ -5,11 +5,11 @@
 import { store } from '../core/store.js';
 import { renderRouters } from '../components/cards.js';
 import { openFormWindow } from '../components/windows.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
 import { icon, esc, pageHeader, toast, emptyState, isDeviceUp, fmtNumber } from '../utils/ui.js';
 
 export function renderRoutersPage({ appView }) {
-    const isTechnician = ['technician', 'lead-technician'].includes(store.currentUser?.role);
+    const isTechnician = !hasRouterAccess(store.currentUser);
     const canEdit = hasAdminPrivileges(store.currentUser);
 
     if (isTechnician) {

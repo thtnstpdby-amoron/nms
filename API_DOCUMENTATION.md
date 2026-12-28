@@ -45,6 +45,19 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/backup/:filename/restore` | Restore from a backup, after an automatic safety backup (admin). |
 | DELETE | `/api/backup/:filename` | Delete a backup (admin). |
 | POST | `/api/backup/upload` | Upload a backup archive to restore from (admin). Raw `application/octet-stream` body, 512 MB limit. |
+| GET/POST | `/api/billing/plans` | Service plans with price and number of ONUs; add one. Managers only for adding. |
+| PATCH/DELETE | `/api/billing/plans/:id` | Change or delete a plan. A plan in use cannot be deleted. |
+| GET | `/api/billing/onus` | All ONUs with customer, router, PPPoE username and plan, and the total per month (managers). |
+| POST | `/api/billing/assign` | `{planId, onus: [{oltId, index}]}`: give up to 5000 ONUs a plan, all or none. `planId: null` removes it (managers). |
+| GET | `/api/problems` | Unreachable OLTs and ONUs with LOS, weak signal, offline or no power, in the areas of the caller. |
+| GET/POST | `/api/jobs` | Beta. Jobs the caller may see (`?mine=1`: own jobs only); create one. |
+| GET | `/api/jobs/assignees` | Beta. Who the caller may give a job to. |
+| PATCH | `/api/jobs/:id` | Beta. Change a job. |
+| POST | `/api/jobs/:id/status` | Beta. `{status, note}`: `in_progress`, `done`, `cancelled` or `assigned` (open again). |
+| GET | `/app/nms.apk`, `/app/version.json` | The Android app and its version. No sign-in needed. |
+
+"Managers" of plans are `billing`, `admin` and `SA(HAL)`. Jobs are given by `SA(HAL)`/`admin` (to
+technicians and lead technicians) and by `lead-technician` (to technicians).
 
 ## WebSocket protocol
 
@@ -99,7 +112,8 @@ all connected clients of a session when the router or OLT list changes
 SNMP-derived `status`/`rxPowerDbm`/`txPowerDbm`/etc. per ONU — this is the
 data source the dashboard, topology, and PON-port grid pages read from,
 deliberately in preference to the raw CLI `admin`/`omcc`/`phase` fields
-(see `ARCHITECTURE.md`).
+(see `ARCHITECTURE.md`). Each ONU also has `servicePlan` (not for viewers).
+A user whose job is new or changed gets `{type: 'notification-job', data}`.
 
 ### Authorization
 
@@ -107,7 +121,7 @@ deliberately in preference to the raw CLI `admin`/`omcc`/`phase` fields
   actions (anything that reads credentials, changes OLT/ONU config, or
   touches VLANs) to the `admin` / `SA(HAL)` roles.
 - A second `authorizeCommand()` check enforces area-based device access for
-  non-admin roles (lead-technician/technician), preserving the pre-existing
+  non-admin roles (lead-technician/technician/billing), preserving the pre-existing
   multi-technician access model.
 - Admin actions are audit-logged automatically (`shouldAudit()`), with
   passwords/secrets/community strings redacted before the detail is written.

@@ -1,6 +1,6 @@
 # Builds the Android app from the command line (Windows). No Android Studio.
 #   .\build-android.ps1            app for testing: nms-mobile-debug.apk
-#   .\build-android.ps1 -Release   app signed with your own key (see README.md)
+#   .\build-android.ps1 -Release   app signed with your own key, also put on the download page
 #   .\build-android.ps1 -Test      runs the tests first
 # Needs JDK 17. The Android SDK and Gradle are downloaded on the first run.
 param([switch]$Release, [switch]$Test)
@@ -58,5 +58,15 @@ if ($LASTEXITCODE -ne 0) {
 
 $Apk = "$PSScriptRoot\nms-mobile-$Kind.apk"
 Copy-Item "app\build\outputs\apk\$Kind\app-$Kind.apk" $Apk -Force
+if ($Release) {
+    # The download page of the web client (System > Android App) offers this file.
+    $Page = "$PSScriptRoot\..\client\public\app"
+    New-Item -ItemType Directory -Force -Path $Page | Out-Null
+    Copy-Item $Apk "$Page\nms.apk" -Force
+    $Version = [regex]::Match((Get-Content "app\build.gradle.kts" -Raw), 'versionName = "([^"]+)"').Groups[1].Value
+    $Hash = (Get-FileHash $Apk -Algorithm SHA256).Hash.ToLower()
+    Set-Content -Path "$Page\version.json" -Value "{ `"version`": `"$Version`", `"size`": $((Get-Item $Apk).Length), `"sha256`": `"$Hash`" }" -Encoding ascii
+    Write-Host "Also copied to client\public\app. Commit it to offer it on the download page." -ForegroundColor Green
+}
 Write-Host "`nAPK: $Apk" -ForegroundColor Green
 Write-Host "Install over USB: & `"$Sdk\platform-tools\adb.exe`" install -r `"$Apk`"" -ForegroundColor Cyan

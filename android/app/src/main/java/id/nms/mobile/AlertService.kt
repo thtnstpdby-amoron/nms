@@ -37,7 +37,7 @@ object SessionStore {
         prefs(c).edit().putString("session", o.toString()).putString("server", s.server).putString("username", s.username).apply()
     }
 
-    fun clear(c: Context) = prefs(c).edit().remove("session").remove("lastAlert").apply()
+    fun clear(c: Context) = prefs(c).edit().remove("session").remove("lastAlert").remove("lastJob").apply()
 }
 
 /**
@@ -52,6 +52,7 @@ class AlertService : Service(), LiveListener {
     private var texts: Context = this
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private val shown = HashSet<Long>()
+    private var wasConnected = false
 
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { main.post { check() } }
@@ -78,6 +79,7 @@ class AlertService : Service(), LiveListener {
         if (now != session) {
             live?.stop()
             session = now
+            wasConnected = false
             live = Live(now, { main.post(it) }, { ms, block -> main.postDelayed(block, ms) }, this, alertsOnly = true).also { it.start() }
         }
         nextCheck()
@@ -108,6 +110,8 @@ class AlertService : Service(), LiveListener {
     override fun onChange() {
         val live = live ?: return
         notifications.notify(STATUS_ID, status())
+        if (live.connected && !wasConnected) missedJobs()
+        wasConnected = live.connected
         if (!live.alertsLoaded) return
         val known = getSharedPreferences("nms", MODE_PRIVATE).getLong("lastAlert", -1)
         val newest = live.alerts.maxOfOrNull { it.id } ?: 0
@@ -123,6 +127,36 @@ class AlertService : Service(), LiveListener {
     override fun onNewAlert(alert: Alert) {
         show(alert)
         remember(alert.id)
+    }
+
+    override fun onJob(job: JSONObject) {
+        if (job.optString("event") == "assigned") rememberJob(job.optString("assignedAt"))
+        showJob(job.optLong("id"), job.optString("message"), job.optString("title"))
+    }
+
+    private fun showJob(id: Long, title: String, message: String) {
+        if (MainActivity.visible) return
+        notifications.notify("job", id.toInt(), build(JOBS, title, message, null, OPEN_JOBS))
+    }
+
+    // Jobs that were given while the phone had no connection.
+    private fun missedJobs() {
+        val s = session?.takeIf { Roles.canSeeJobs(it.role) } ?: return
+        Thread {
+            val jobs = try { Api.call(s, "GET", "/api/jobs?mine=1").optJSONArray("jobs").map { it } } catch (_: Exception) { return@Thread }
+            main.post { if (running === this && s == session) newJobs(jobs) }
+        }.start()
+    }
+
+    internal fun newJobs(jobs: List<JSONObject>) {
+        val last = getSharedPreferences("nms", MODE_PRIVATE).getString("lastJob", null)
+        if (last != null) jobs.filter { it.optString("status") == "assigned" && it.optString("assignedAt") > last }.forEach { showJob(it.optLong("id"), tr("New job from %s", it.optString("creator")), it.optString("title")) }
+        rememberJob(jobs.maxOfOrNull { it.optString("assignedAt") } ?: "0")
+    }
+
+    private fun rememberJob(at: String) {
+        val prefs = getSharedPreferences("nms", MODE_PRIVATE)
+        if (at > (prefs.getString("lastJob", null) ?: "")) prefs.edit().putString("lastJob", at).apply()
     }
 
     override fun onSessionEnded() {
@@ -154,15 +188,16 @@ class AlertService : Service(), LiveListener {
         add(DEVICES, tr("OLT and router down"), NotificationManager.IMPORTANCE_HIGH)
         add(ONUS, tr("ONU offline"), NotificationManager.IMPORTANCE_DEFAULT)
         add(PPPOE, tr("PPPoE disconnect"), NotificationManager.IMPORTANCE_LOW)
+        add(JOBS, tr("Jobs"), NotificationManager.IMPORTANCE_HIGH)
         add(STATUS, tr("Connection to the server"), NotificationManager.IMPORTANCE_MIN)
     }
 
-    private fun open() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra(OPEN_ALERTS, true),
+    private fun open(page: String = OPEN_ALERTS) = PendingIntent.getActivity(this, if (page == OPEN_JOBS) 1 else 0, Intent(this, MainActivity::class.java).putExtra(page, true),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-    private fun build(channel: String, title: String, message: String, at: String?): Notification = Notification.Builder(texts, channel)
+    private fun build(channel: String, title: String, message: String, at: String?, page: String = OPEN_ALERTS): Notification = Notification.Builder(texts, channel)
         .setSmallIcon(R.drawable.ic_bell).setColor(0xFF2563EB.toInt()).setContentTitle(title).setContentText(message)
-        .setStyle(Notification.BigTextStyle().bigText(message)).setContentIntent(open()).setAutoCancel(true)
+        .setStyle(Notification.BigTextStyle().bigText(message)).setContentIntent(open(page)).setAutoCancel(true)
         .apply { try { setWhen(java.time.Instant.parse(at).toEpochMilli()).setShowWhen(true) } catch (_: Exception) { /* no time known */ } }
         .build()
 
@@ -172,6 +207,8 @@ class AlertService : Service(), LiveListener {
 
     companion object {
         const val OPEN_ALERTS = "openAlerts"
+        const val OPEN_JOBS = "openJobs"
+        private const val JOBS = "jobs"
         private const val DEVICES = "devices"
         private const val ONUS = "onus"
         private const val PPPOE = "pppoe"

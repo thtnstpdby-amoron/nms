@@ -13,7 +13,9 @@
 
 import { store } from '../core/store.js';
 import { formatMac } from '../utils/formatters.js';
-import { hasAdminPrivileges, canEditTopology } from '../utils/roles.js';
+import { hasAdminPrivileges, canEditTopology, canSeePlans, canManagePlans, canAssignJobs, canOpenOnuWeb } from '../utils/roles.js';
+import { money, planSpeed, openAssignPlan } from '../components/servicePlans.js';
+import { openJobForm } from '../components/jobForm.js';
 import { oltSsh } from '../utils/oltSsh.js';
 import { mountOnuPppoeSection } from '../components/onuPppoeSection.js';
 import { mountConfigLogTable } from '../components/configLog.js';
@@ -170,6 +172,12 @@ export function mountOnuDetail(host, { oltId, onuIndex, variant = 'page', onClos
                         <div class="card-header"><div class="card-header-title">${icon('mapPin')}<h3>ODP</h3></div></div>
                         <div class="card-body" id="odp-body"></div>
                     </section>
+
+                    ${canSeePlans(user) ? `<section class="card">
+                        <div class="card-header"><div class="card-header-title">${icon('tag')}<h3>Service plan</h3></div>
+                            ${canManagePlans(user) ? '<button type="button" class="btn btn-ghost btn-sm" data-act="plan">Change plan</button>' : ''}</div>
+                        <div class="card-body" id="plan-body"></div>
+                    </section>` : ''}
                 </div>
 
                 <div class="onu-hist-stack">
@@ -398,6 +406,12 @@ export function mountOnuDetail(host, { oltId, onuIndex, variant = 'page', onClos
                 <div class="text-sm text-muted">This ONU has not been assigned to an ODP yet.${canEditTopology(user) ? (isModal ? ' Assign it from the ONU list (right-click the row → Assign to ODP).' : ` Assign it from the <a href="${onuHref.list(oltId)}">ONU list</a> (right-click → Assign to ODP).`) : ''}</div></div></div>
             ${onu.areaName ? `<dl class="kv mt-3"><dt>Area</dt><dd>${esc(onu.areaName)}</dd></dl>` : ''}`;
         setHtml($('odp-body'), odpHtml);
+
+        const plan = onu.servicePlan;
+        setHtml($('plan-body'), `<dl class="kv">
+            <dt>Plan</dt><dd>${plan ? `<strong>${esc(plan.name)}</strong>` : '<span class="text-tertiary">No plan</span>'}</dd>
+            ${plan ? `<dt>Price per month</dt><dd>${esc(money(plan.price, plan.currency))}</dd>${planSpeed(plan) ? `<dt>Speed (down / up)</dt><dd>${esc(planSpeed(plan))}</dd>` : ''}` : ''}
+            <dt>PPPoE account</dt><dd>${onu.pppoeUsername ? esc(onu.pppoeUsername) : '<span class="text-tertiary">Not linked</span>'}</dd></dl>`);
     }
 
     function renderWan(onu, c) {
@@ -491,13 +505,15 @@ export function mountOnuDetail(host, { oltId, onuIndex, variant = 'page', onClos
             <button type="button" class="btn" data-act="status">${icon('terminal')}<span>Get status</span></button>
             <button type="button" class="btn" data-act="showconfig">${icon('fileText')}<span>Show config</span></button>
             <button type="button" class="btn" data-act="web">${icon('globe')}<span>Web page</span></button>
+            <button type="button" class="btn" data-act="job">${icon('list')}<span>New job</span></button>
             <button type="button" class="btn" data-act="more" aria-haspopup="menu" aria-expanded="false">${icon('moreH')}<span>Actions</span>${icon('chevronDown', { size: 14 })}</button>`
             : `
             <button type="button" class="btn" data-act="rx">${icon('signal')}<span>Signal history</span></button>
             <button type="button" class="btn" data-act="statushist">${icon('history')}<span>Status history</span></button>
             ${traffic ? `<button type="button" class="btn" data-act="traffic">${icon('activity')}<span>Traffic</span></button>` : ''}
             <button type="button" class="btn" data-act="copy">${icon('copy')}<span>Copy serial</span></button>
-            ${user?.role === 'viewer' ? '' : `<button type="button" class="btn" data-act="web">${icon('globe')}<span>Web page</span></button>`}`);
+            ${canAssignJobs(user) ? `<button type="button" class="btn" data-act="job">${icon('list')}<span>New job</span></button>` : ''}
+            ${!canOpenOnuWeb(user) ? '' : `<button type="button" class="btn" data-act="web">${icon('globe')}<span>Web page</span></button>`}`);
     }
 
     page.addEventListener('click', (e) => {
@@ -507,6 +523,8 @@ export function mountOnuDetail(host, { oltId, onuIndex, variant = 'page', onClos
         if (act === 'rx') rxHistory(oltId, onuIndex);
         else if (act === 'statushist') statusHistory(oltId, onuIndex);
         else if (act === 'web') openOnuWeb(oltId, onuIndex);
+        else if (act === 'plan') openAssignPlan([{ oltId, index: onuIndex }], { currentId: onuIdentity(oltId, onuIndex).onu?.servicePlan?.id ?? null });
+        else if (act === 'job') openJobForm({ oltId, onuIndex, onuName: $('onu-name').textContent });
         else if (act === 'copy') copySerial(oltId, onuIndex);
         else if (act === 'traffic') trafficMonitor(oltId, onuIndex);
         else if (act === 'status') getStatusCli(oltId, onuIndex);

@@ -15,7 +15,7 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
     private val onu get() = live.onus[oltId]?.find { it.index == index }
     private val zteAdmin get() = admin && live.olt(oltId)?.vendor == Roles.ZTE
     private val linked get() = onu?.text("pppoeUsername") != null && onu?.text("pppoeRouterId") != null
-    /** Technicians have no access to router data. */
+    /** Not every role has access to router data. */
     private val seesTraffic get() = linked && Roles.canSeeRouters(role)
 
     override val subtitle get() = listOfNotNull(live.olt(oltId)?.name, onu?.pon?.let { "PON $it" }).joinToString(" · ")
@@ -44,7 +44,9 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
         val locked = account()?.optString("disabled") == "true"
         val one = arrayOf<Pair<String, Any?>>("onuIndex" to index)
         ui.menu(v, listOfNotNull(
-            Item(tr("Open the web page"), R.drawable.ic_globe) { openWeb() }.takeIf { role != Roles.VIEWER },
+            Item(tr("Open the web page"), R.drawable.ic_globe) { openWeb() }.takeIf { Roles.canOpenOnuWeb(role) },
+            Item(tr("Set the service plan"), R.drawable.ic_tag) { choosePlan(app, v, listOf(oltId to index), o.json.optJSONObject("servicePlan")?.optLong("id")) { refresh() } }.takeIf { Roles.canManagePlans(role) },
+            Item(tr("New job"), R.drawable.ic_list) { jobForm(app, null, oltId, o) }.takeIf { Roles.canAssignJobs(role) },
             Item(tr("Choose the ODP"), R.drawable.ic_topology) { chooseOdp(v) }.takeIf { Roles.canEditTopology(role) },
             Item(tr("Link a PPPoE account"), R.drawable.ic_link) { link(o) }.takeIf { admin },
             Item(if (locked) tr("Unlock the customer") else tr("Lock the customer"), if (locked) R.drawable.ic_unlock else R.drawable.ic_lock) { app.push(isolateForm(app, oltId, o, account(), locked)) }.takeIf { admin && linked },
@@ -132,6 +134,11 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
             tr("Last online") to o.text("lastOnline")?.let(Format::time), tr("Last offline") to o.text("lastOffline")?.let(Format::time), tr("Offline reason") to o.text("lastOfflineReason")))
         heading(tr("Place and service"))
         add(values("ODP" to (o.text("odpName") ?: tr("Not assigned")), tr("Area") to o.text("areaName"), tr("PPPoE account") to o.text("pppoeUsername"), tr("IP address") to o.text("arpIp")))
+        if (Roles.canSeePlans(role)) {
+            val plan = o.json.optJSONObject("servicePlan")
+            heading(tr("Service plan"))
+            add(values(tr("Plan") to (plan?.str("name") ?: tr("No plan")), tr("Price per month") to plan?.let { money(it.optDouble("price"), it.str("currency")) }, tr("Speed (down / up)") to plan?.let(::planSpeed)))
+        }
     }
 
     private fun rangeLabel(r: String) = when (r) { "1h" -> tr("1 hour"); "6h" -> tr("6 hours"); "24h" -> tr("24 hours"); "7d" -> tr("7 days"); else -> tr("30 days") }

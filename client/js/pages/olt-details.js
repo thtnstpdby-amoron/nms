@@ -9,7 +9,8 @@ import { openOnuMenu, onuIdentity, WAN_IP_IMPACTS } from '../components/onuActio
 import { resultHtml, isApplied } from '../components/changeFlow.js';
 import { openOnuDetailModal, closeOnuDetailModal } from '../components/onuDetailModal.js';
 import { lockButtonHtml, toggleIsolation, ensureIsolationData, isolationPendingKey } from '../components/onuIsolation.js';
-import { canEditTopology, hasAdminPrivileges } from '../utils/roles.js';
+import { canEditTopology, canManagePlans, hasAdminPrivileges } from '../utils/roles.js';
+import { openAssignPlan } from '../components/servicePlans.js';
 import { oltSsh } from '../utils/oltSsh.js';
 import { oltTabsHtml } from '../core/shell.js';
 import { isConflict, showConflictNotice } from '../components/conflictNotice.js';
@@ -438,6 +439,7 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
             <div id="onu-bulk-bar" class="bulk-bar" style="display:none;">
                 <span id="onu-bulk-count" class="bulk-count"></span>
                 <button id="btn-bulk-assign" type="button" class="btn btn-sm">${icon('mapPin')}Assign to ODP…</button>
+                ${canManagePlans(store.currentUser) ? `<button id="btn-bulk-plan" type="button" class="btn btn-sm">${icon('tag')}Set plan…</button>` : ''}
                 ${canManagePppoe ? `<button id="btn-bulk-remove-wan" type="button" class="btn btn-sm btn-danger-outline">${icon('unplug')}Remove WAN IP</button>` : ''}
                 ${canManagePppoe ? `<button id="btn-bulk-delete" type="button" class="btn btn-sm btn-danger-outline">${icon('trash')}Delete</button>` : ''}
                 <button id="btn-bulk-clear" type="button" class="btn btn-sm btn-ghost">${icon('x')}Clear</button>
@@ -1527,6 +1529,10 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
         if (selected.size === 0) return;
 
         openAssignFlow(Array.from(selected));
+    });
+
+    document.getElementById('btn-bulk-plan')?.addEventListener('click', async () => {
+        if (selected.size && await openAssignPlan(Array.from(selected, index => ({ oltId, index })))) clearSelection();
     });
 
     document.getElementById('btn-delete-selected')?.addEventListener('click', handleBulkDelete);

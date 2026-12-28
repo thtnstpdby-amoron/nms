@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicLong
 interface LiveListener {
     fun onChange() {}
     fun onNewAlert(alert: Alert) {}
+    /** A job of this user is new or was changed. */
+    fun onJob(job: JSONObject) {}
     fun onError(message: String) {}
     fun onSessionEnded() {}
 }
@@ -186,6 +188,7 @@ class Live(
             "interface-history" -> lists["$type|${msg.optString("routerId")}|${msg.optString("interface")}"] = list.map { it }
             "router-credentials", "olt-credentials" -> lists["$type|${msg.optString("id")}"] = listOfNotNull(item)
             "notification-list" -> { alerts = list.map(::parseAlert); alertsLoaded = true }
+            "notification-job" -> { listener.onJob(item ?: return); return }
             "notification-new" -> {
                 val alert = parseAlert(item ?: return)
                 alerts = (listOf(alert) + alerts).take(MAX_ALERTS)

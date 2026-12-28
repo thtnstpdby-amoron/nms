@@ -87,6 +87,7 @@ echo "-- Installing app files to ${INSTALL_DIR} --"
 mkdir -p "$INSTALL_DIR"
 cp -r "$SOURCE_DIR"/. "$INSTALL_DIR"/
 echo "$RELEASE_TAG" > "$INSTALL_DIR/VERSION"
+mkdir -p "$INSTALL_DIR/src/data"
 
 echo
 echo "-- Installing app dependencies --"

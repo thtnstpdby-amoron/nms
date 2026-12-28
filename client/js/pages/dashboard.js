@@ -10,7 +10,7 @@
 
 import { store } from '../core/store.js';
 import { openAddOltWindow } from '../components/oltCards.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
 import { formatBytes } from '../utils/formatters.js';
 import { notificationItemHtml } from '../core/shell.js';
 import {
@@ -31,7 +31,7 @@ function labelAction(action) {
 }
 
 export function renderDashboardPage({ appView }) {
-    const isTechnician = ['technician', 'lead-technician'].includes(store.currentUser?.role);
+    const isTechnician = !hasRouterAccess(store.currentUser);
     const canEdit = hasAdminPrivileges(store.currentUser);
 
     appView.innerHTML = `

@@ -12,20 +12,34 @@ object Roles {
     const val ADMIN = "admin"
     const val LEAD_TECHNICIAN = "lead-technician"
     const val TECHNICIAN = "technician"
+    const val BILLING = "billing"
     const val VIEWER = "viewer"
 
     fun label(role: String): String = when (role) {
         ADMIN -> tr("Administrator")
         TECHNICIAN -> tr("Technician")
         LEAD_TECHNICIAN -> tr("Lead Technician")
+        BILLING -> tr("Billing")
         VIEWER -> tr("Viewer")
         else -> role
     }
 
     fun isAdmin(role: String) = role == ADMIN || role == SUPER_ADMIN
 
-    /** Technicians have no access to routers or router data. */
-    fun canSeeRouters(role: String) = role != TECHNICIAN && role != LEAD_TECHNICIAN
+    fun isTechnician(role: String) = role == TECHNICIAN || role == LEAD_TECHNICIAN
+
+    /** Technicians and billing have no access to routers or router data. */
+    fun canSeeRouters(role: String) = !isTechnician(role) && role != BILLING
+
+    /** Service plans and their prices. */
+    fun canManagePlans(role: String) = isAdmin(role) || role == BILLING
+    fun canSeePlans(role: String) = canManagePlans(role) || isTechnician(role)
+
+    /** Jobs (beta). */
+    fun canAssignJobs(role: String) = isAdmin(role) || role == LEAD_TECHNICIAN
+    fun canSeeJobs(role: String) = isAdmin(role) || isTechnician(role)
+
+    fun canOpenOnuWeb(role: String) = role != VIEWER && role != BILLING
 
     fun canEditTopology(role: String) = isAdmin(role) || role == LEAD_TECHNICIAN
 
@@ -48,6 +62,6 @@ object Roles {
     const val ZTE = "zte300"
 }
 
-enum class Tab { HOME, OLTS, ROUTERS, ALERTS, MORE }
+enum class Tab { HOME, OLTS, MAP, ROUTERS, ALERTS, MORE }
 
 enum class Module { ONUS, MAP, TOPOLOGY, PON, DISCOVERY, REGISTER, PROFILES, HISTORY }

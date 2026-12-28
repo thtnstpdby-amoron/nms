@@ -1,6 +1,7 @@
 const { pool } = require('../db/pool.js');
 const pushService = require('./pushService.js');
 const { canSeeDevice } = require('../utils/areaAccess.js');
+const { hasRouterAccess } = require('../utils/roles.js');
 
 const CATEGORY_TITLE = {
     PPPOE_DISCONNECT: 'PPPoE Disconnect',
@@ -18,7 +19,7 @@ const DEVICE_HISTORY_LIMIT = 50;
 
 async function getRecentNotifications(session, limit = BELL_HISTORY_LIMIT) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const isTechnician = session?.role === 'technician' || session?.role === 'lead-technician';
+    const noRouters = !hasRouterAccess(session?.role);
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
@@ -34,7 +35,7 @@ async function getRecentNotifications(session, limit = BELL_HISTORY_LIMIT) {
         ORDER BY created_at DESC
         LIMIT $4
         `,
-        [isSuperAdmin, areas, isTechnician, limit]
+        [isSuperAdmin, areas, noRouters, limit]
     );
 
     return result.rows;
@@ -42,7 +43,7 @@ async function getRecentNotifications(session, limit = BELL_HISTORY_LIMIT) {
 
 async function getUnreadActiveCount(session) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const isTechnician = session?.role === 'technician' || session?.role === 'lead-technician';
+    const noRouters = !hasRouterAccess(session?.role);
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
@@ -60,7 +61,7 @@ async function getUnreadActiveCount(session) {
                 )
             )
         `,
-        [isSuperAdmin, areas, isTechnician]
+        [isSuperAdmin, areas, noRouters]
     );
 
     return result.rows[0].count;
@@ -114,7 +115,7 @@ async function markNotificationRead(id, session) {
 // scope are never touched.
 async function markAllNotificationsRead(session) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const isTechnician = session?.role === 'technician' || session?.role === 'lead-technician';
+    const noRouters = !hasRouterAccess(session?.role);
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
@@ -131,7 +132,7 @@ async function markAllNotificationsRead(session) {
                 )
             )
         `,
-        [isSuperAdmin, areas, isTechnician]
+        [isSuperAdmin, areas, noRouters]
     );
 
     return { updated: result.rowCount };

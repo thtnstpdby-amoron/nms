@@ -14,7 +14,7 @@ Install the APK with `adb install -r`, or copy it to the phone and open it.
 
 ### Release build
 
-Make a key once. **Keep the file and its password**: without them, installed apps cannot be updated.
+The key is `nms.jks`, its password is in `keystore.properties` (both in this folder, ignored by Git). **Keep a copy of both files in a safe place**: without them, installed apps cannot be updated. Only if you have no key yet:
 
 ```powershell
 keytool -genkeypair -v -keystore nms.jks -alias nms -keyalg RSA -keysize 2048 -validity 10000
@@ -29,20 +29,26 @@ KEY_ALIAS=nms
 KEY_PASSWORD=...
 ```
 
-Then run `.\build-android.ps1 -Release`. Git ignores both files. For each new version, raise `versionCode` and `versionName` in `app/build.gradle.kts`.
+For each new version, raise `versionCode` and `versionName` in `app/build.gradle.kts`, then run `.\build-android.ps1 -Release`. This also copies the app to `client/public/app`. Commit that folder: the next server release then offers the app under System > Android App and on the sign-in page.
+
+A phone with the debug app must uninstall it before the first release app: they are signed with different keys.
 
 ## What each role sees
 
 The rules are in `Roles.kt` and follow `client/js/utils/roles.js` and `oltModules()` in `client/js/core/shell.js`. Change them together. They only decide what is shown: the server checks the role and areas on every request.
 
-| | Viewer | Technician | Lead technician | Admin / super admin |
-|---|---|---|---|---|
-| OLTs, ONUs, alerts, FTTH map | yes | yes | yes | yes |
-| Routers | yes | no | no | yes |
-| Topology page | no | no | yes | yes |
-| Connect / disconnect | no | no | no | yes |
-| PON monitoring; ZTE discovery, registration, profiles, history | no | no | no | yes |
-| Users, areas, backup, activity log | no | no | no | yes |
+| | Viewer | Billing | Technician | Lead technician | Admin / super admin |
+|---|---|---|---|---|---|
+| OLTs, ONUs, alerts, FTTH map | yes | yes | yes | yes | yes |
+| Service plan and price of an ONU | no | yes | yes | yes | yes |
+| Create plans, assign them to ONUs | no | yes | no | no | yes |
+| Home page with problems first | no | no | yes | yes | no |
+| Jobs (beta) | no | no | own jobs | assigns technicians | assigns both |
+| Routers | yes | no | no | no | yes |
+| Topology page | no | no | no | yes | yes |
+| Connect / disconnect | no | no | no | no | yes |
+| PON monitoring; ZTE discovery, registration, profiles, history | no | no | no | no | yes |
+| Users, areas, backup, activity log | no | no | no | no | yes |
 
 ## How it works
 
@@ -54,6 +60,7 @@ Every page is native; the app contains no web pages.
 | `Screen.kt`, `Forms.kt`, `Ui.kt`, `Charts.kt` | Building blocks: pages, forms, look, dropdowns, charts |
 | `Screens.kt`, `AdminScreens.kt`, `RouterScreens.kt` | Home, alerts, settings; users, areas, backup; routers and PPPoE |
 | `OltScreens.kt`, `OnuScreens.kt`, `ZteScreens.kt` | OLTs, ONUs, and changes to a ZTE OLT |
+| `WorkScreens.kt` | Problems, service plans, jobs |
 | `MapScreens.kt`, `MapView.kt` | FTTH map, topology, CSV |
 | `AlertService.kt` | Alerts in the background |
 | `Live.kt`, `Api.kt`, `Models.kt` | WebSocket, REST calls, data |

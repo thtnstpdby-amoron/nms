@@ -21,9 +21,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
-/** Sign-in, the five tabs and the pages opened from them. */
+/** Sign-in, the tabs and the pages opened from them. */
 class MainActivity : Activity(), LiveListener {
     lateinit var ui: Ui; private set
     var session: Session? = null; private set
@@ -68,7 +69,13 @@ class MainActivity : Activity(), LiveListener {
     }
 
     private fun openAlerts(intent: Intent?) {
-        if (session == null || intent?.getBooleanExtra(AlertService.OPEN_ALERTS, false) != true) return
+        if (session == null) return
+        if (intent?.getBooleanExtra(AlertService.OPEN_JOBS, false) == true) {
+            intent.removeExtra(AlertService.OPEN_JOBS)
+            select(Tab.HOME)
+            return push(WorkJobsScreen(this))
+        }
+        if (intent?.getBooleanExtra(AlertService.OPEN_ALERTS, false) != true) return
         intent.removeExtra(AlertService.OPEN_ALERTS)
         select(Tab.ALERTS)
     }
@@ -146,6 +153,10 @@ class MainActivity : Activity(), LiveListener {
     override fun onSessionEnded() = endSession(tr("Your session has ended. Please sign in again."))
     override fun onError(message: String) = toast(message)
     override fun onNewAlert(alert: Alert) = toast(categoryLabel(alert.category) + ": " + alert.message)
+    override fun onJob(job: JSONObject) {
+        toast(job.optString("message") + ": " + job.optString("title"))
+        top?.takeIf { it is WorkJobsScreen || it is JobScreen || it is HomeScreen }?.refresh()
+    }
 
     // ---- sign-in page
 
@@ -198,6 +209,7 @@ class MainActivity : Activity(), LiveListener {
     private fun tabLook(t: Tab): Pair<Int, String> = when (t) {
         Tab.HOME -> R.drawable.ic_home to tr("Home")
         Tab.OLTS -> R.drawable.ic_olt to "OLT"
+        Tab.MAP -> R.drawable.ic_map_pin to tr("Map")
         Tab.ROUTERS -> R.drawable.ic_router to tr("Routers")
         Tab.ALERTS -> R.drawable.ic_bell to tr("Alerts")
         Tab.MORE -> R.drawable.ic_dashboard to tr("More")
@@ -213,7 +225,7 @@ class MainActivity : Activity(), LiveListener {
             val (icon, label) = tabLook(t)
             val v = FrameLayout(this).apply {
                 addView(ui.column(ui.icon(icon, size = 32).apply { setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5)) },
-                    ui.text(label, 12f).apply { gravity = Gravity.CENTER }), FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    ui.text(label, 11f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }), FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(ui.text("", 10f, android.graphics.Color.WHITE, bold = true).apply { background = ui.round(ui.colors.danger, 10); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1)); visibility = View.GONE },
                     FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL).apply { leftMargin = ui.dp(14) })
                 contentDescription = label
@@ -240,6 +252,7 @@ class MainActivity : Activity(), LiveListener {
         push(when (t) {
             Tab.HOME -> HomeScreen(this)
             Tab.OLTS -> OltsScreen(this)
+            Tab.MAP -> mapTab(this)
             Tab.ROUTERS -> RoutersScreen(this)
             Tab.ALERTS -> AlertsScreen(this)
             Tab.MORE -> MoreScreen(this)

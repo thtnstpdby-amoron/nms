@@ -9,6 +9,7 @@ const ENCRYPTED_FIELDS = ['ip', 'port', 'community', 'snmpVersion', 'sshUsername
 
 function ensureStoreExists() {
     if (!fs.existsSync(DB_FILE)) {
+        fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });     // a new installation has no data folder
         fs.writeFileSync(DB_FILE, JSON.stringify([]));
     }
 }

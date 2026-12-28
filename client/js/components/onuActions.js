@@ -13,7 +13,7 @@
 
 import { store } from '../core/store.js';
 import { oltSsh } from '../utils/oltSsh.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
 import { previewHtml, previewBlocked, resultHtml, isApplied } from './changeFlow.js';
 import {
     icon, esc, toast, confirmDialog, openDialog, onuStatusBadge, onuStatusMeta, emptyState,
@@ -831,7 +831,7 @@ const splitVal = (s) => { const m = /^(\S+)\s(.+)$/.exec(s); return m ? `${m[1]}
 
 // Who may read router data: everyone except technicians (same rule as the
 // server's router access; the server also checks the router's area).
-export const canReadTraffic = () => !['technician', 'lead-technician'].includes(store.currentUser?.role);
+export const canReadTraffic = () => hasRouterAccess(store.currentUser);
 
 async function fetchTraffic(oltId, onuIndex, range) {
     const ctl = new AbortController();

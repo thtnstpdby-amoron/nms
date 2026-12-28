@@ -9,6 +9,8 @@ const { logActivity } = require('../../services/activityLogger.js');
 
 const router = express.Router();
 const { ROLES, isSuperAdmin } = authService;
+// The roles an administrator can give and manage.
+const STAFF_ROLES = [ROLES.VIEWER, ROLES.TECHNICIAN, ROLES.LEAD_TECHNICIAN, ROLES.BILLING];
 
 function secondsUntil(ms) {
     return Math.ceil(ms / 1000);
@@ -34,12 +36,12 @@ function validateUserInput({ username, password, role }, { passwordRequired = fa
 
 function assignableRoles(actor) {
     return isSuperAdmin(actor.role)
-        ? [ROLES.VIEWER, ROLES.TECHNICIAN, ROLES.LEAD_TECHNICIAN, ROLES.ADMIN]
-        : [ROLES.VIEWER, ROLES.TECHNICIAN, ROLES.LEAD_TECHNICIAN];
+        ? [...STAFF_ROLES, ROLES.ADMIN]
+        : STAFF_ROLES;
 }
 
 function adminCanManageTarget(actor, target) {
-    if (target.role !== ROLES.TECHNICIAN && target.role !== ROLES.VIEWER && target.role !== ROLES.LEAD_TECHNICIAN) return false;
+    if (!STAFF_ROLES.includes(target.role)) return false;
     return areaService.areasOverlap(actor.areas, target.areas);
 }
 
