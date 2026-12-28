@@ -536,7 +536,7 @@ class AssignScreen(app: MainActivity, private val oltId: String, private val odp
 
     override fun rows() = live.onus[oltId].orEmpty().filter { o ->
         o.text("odpId") != "$odpId" && (!unassigned || o.text("odpId") == null || o.index in chosen) && (query.isEmpty() || listOf(o.name, o.text("displaySerial"), o.text("serial"), o.text("pppoeUsername"), o.pon).any { it?.lowercase()?.contains(query) == true })
-    }.map { o -> Row(o.name, listOfNotNull(o.pon?.let { "PON $it" }, o.text("odpName"), o.text("displaySerial") ?: o.text("serial")).joinToString(" · "), checked = o.index in chosen) { if (!chosen.remove(o.index)) chosen += o.index; update() } }
+    }.map { o -> Row(o.name, listOfNotNull(o.pon?.let { "PON $it" }, o.text("odpName"), o.text("displaySerial") ?: o.text("serial")).joinToString(" · "), checked = o.index in chosen, choose = true) { if (!chosen.remove(o.index)) chosen += o.index; update() } }
 
     private fun store() = app.background({ api("POST", "/api/topology/olts/${enc(oltId)}/onus/bulk-assign", json("onuIndexes" to JSONArray(chosen), "odpId" to odpId)) }) { app.toast(tr("Saved")); app.back() }
 }

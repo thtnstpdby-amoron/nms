@@ -164,7 +164,7 @@ class PlanOnusScreen(app: MainActivity) : ListScreen(app, tr("Set the plan of ON
         val plan = o.optJSONObject("plan")
         val k = key(o)
         Row(o.str("name") ?: o.str("serial") ?: k.second, listOfNotNull(o.str("customer"), o.str("oltName"), o.str("pon")?.let { "PON $it" }, o.str("pppoeUsername"), o.str("router")).joinToString(" · "),
-            plan?.let { it.optString("name") + "\n" + money(it.optDouble("price"), it.str("currency")) } ?: tr("No plan"), if (plan == null) colors.muted else null, checked = k in chosen) { if (!chosen.remove(k)) chosen += k; update() }
+            plan?.let { it.optString("name") + "\n" + money(it.optDouble("price"), it.str("currency")) } ?: tr("No plan"), if (plan == null) colors.muted else null, checked = k in chosen, choose = true) { if (!chosen.remove(k)) chosen += k; update() }
     }
 
     private companion object { val SEARCH = listOf("name", "serial", "customer", "customerCode", "pppoeUsername", "router", "odp", "area", "pon", "index") }

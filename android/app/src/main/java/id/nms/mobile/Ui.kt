@@ -343,9 +343,11 @@ fun EditText.onText(block: (String) -> Unit) = addTextChangedListener(object : T
 /** One line of a list: icon, title, text below, and a pill or value at the end. */
 class Row(
     val title: String, val sub: String = "", val end: String = "", val tone: Int? = null, val icon: Int = 0,
-    val pill: Boolean = false, val strong: Boolean = false, val heading: Boolean = false, val checked: Boolean = false, val onClick: (() -> Unit)? = null
+    val pill: Boolean = false, val strong: Boolean = false, val heading: Boolean = false, val checked: Boolean = false,
+    /** The row is for choosing: a circle instead of an arrow. */
+    val choose: Boolean = false, val onClick: (() -> Unit)? = null
 ) {
-    val content get() = listOf(title, sub, end, tone, icon, pill, strong, heading, checked, onClick != null)
+    val content get() = listOf(title, sub, end, tone, icon, pill, strong, heading, checked, choose, onClick != null)
 }
 
 class RowView(private val ui: Ui, private val inMenu: Boolean = false) : LinearLayout(ui.c) {
@@ -387,7 +389,7 @@ class RowView(private val ui: Ui, private val inMenu: Boolean = false) : LinearL
         val h = if (r.pill) ui.dp(10) else 0
         end.setPadding(h, h * 2 / 5, h, h * 2 / 5)
         chevron.visibility = if (r.checked || (r.onClick != null && !inMenu)) VISIBLE else GONE
-        chevron.setImageResource(if (r.checked) R.drawable.ic_check else R.drawable.ic_chevron_right)
+        chevron.setImageResource(when { r.choose -> if (r.checked) R.drawable.ic_check_circle else R.drawable.ic_circle; r.checked -> R.drawable.ic_check; else -> R.drawable.ic_chevron_right })
         chevron.imageTintList = ColorStateList.valueOf(if (r.checked) colors.primary else colors.muted)
         return this
     }

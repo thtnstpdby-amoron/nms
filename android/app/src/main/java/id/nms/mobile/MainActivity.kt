@@ -117,6 +117,7 @@ class MainActivity : Activity(), LiveListener {
     fun enter(s: Session) {
         SessionStore.save(this, s)
         session = s
+        live?.stop()
         live = Live(s, { main.post(it) }, { ms, block -> main.postDelayed(block, ms) }, this)
         wasConnected = false
         showTabs()
