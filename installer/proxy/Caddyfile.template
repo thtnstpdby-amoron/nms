@@ -1,0 +1,17 @@
+__DOMAIN__ {
+    reverse_proxy localhost:__APP_PORT__
+
+    encode gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+    }
+}
+
+# Web pages of the ONUs, on their own port so that they cannot reach the NMS.
+# See src/services/onuWebGateway.js.
+__DOMAIN__:8443 {
+    reverse_proxy 127.0.0.1:8082
+}

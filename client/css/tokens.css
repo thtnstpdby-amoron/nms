@@ -1,0 +1,232 @@
+/*
+ * ZTE C300 Manager — design tokens.
+ *
+ * One source of truth for color, type, spacing, radius, elevation and motion.
+ * Light and dark are switched with [data-theme] on <html> (set before first
+ * paint by the inline script in index.html / login.html).
+ *
+ * Legacy aliases at the bottom (--jdng-blue, --bg-surface, --status-up, ...)
+ * are kept because page scripts still reference them in inline styles; they
+ * point at the new semantic tokens so everything stays consistent.
+ */
+:root {
+    /* Surfaces */
+    --color-bg: #F5F7FB;
+    --color-bg-subtle: #EEF2F7;
+    --color-surface: #FFFFFF;
+    --color-surface-raised: #FFFFFF;
+    --color-surface-sunken: #F8FAFC;
+    --color-sidebar: #FFFFFF;
+    --color-hover: #F1F5F9;
+    --color-active: #E8EEF9;
+    --color-overlay: rgba(15, 23, 42, 0.45);
+
+    /* Borders */
+    --color-border: #E2E8F0;
+    --color-border-strong: #CBD5E1;
+
+    /* Text */
+    --color-text: #172033;
+    --color-text-secondary: #64748B;
+    --color-text-tertiary: #94A3B8;
+    --color-text-inverse: #FFFFFF;
+
+    /* Brand */
+    --color-primary: #2563EB;
+    --color-primary-hover: #1D4ED8;
+    --color-primary-soft: #EFF4FF;
+    --color-primary-border: #C7D7FE;
+    --color-accent: #0F766E;
+    --color-accent-soft: #E6F4F2;
+
+    /* Semantic status */
+    --color-success: #16A34A;
+    --color-success-soft: #ECFDF3;
+    --color-success-border: #BBF7D0;
+    --color-danger: #DC2626;
+    --color-danger-hover: #B91C1C;
+    --color-danger-soft: #FEF2F2;
+    --color-danger-border: #FECACA;
+    --color-warning: #D97706;
+    --color-warning-soft: #FFFBEB;
+    --color-warning-border: #FDE68A;
+    --color-info: #2563EB;
+    --color-info-soft: #EFF4FF;
+    --color-info-border: #C7D7FE;
+    --color-neutral: #64748B;
+    --color-neutral-soft: #F1F5F9;
+    --color-neutral-border: #E2E8F0;
+    --color-los: #BE123C;
+    --color-los-soft: #FFF1F2;
+    --color-los-border: #FECDD3;
+
+    /* Chart series */
+    --chart-rx: #2563EB;
+    --chart-tx: #0D9488;
+    --chart-grid: rgba(100, 116, 139, 0.14);
+
+    /* Typography */
+    --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --text-2xs: 0.6875rem;  /* 11px */
+    --text-xs: 0.75rem;     /* 12px */
+    --text-sm: 0.8125rem;   /* 13px */
+    --text-md: 0.875rem;    /* 14px */
+    --text-lg: 1rem;        /* 16px */
+    --text-xl: 1.125rem;    /* 18px */
+    --text-2xl: 1.375rem;   /* 22px */
+    --text-3xl: 1.75rem;    /* 28px */
+
+    --weight-regular: 400;
+    --weight-medium: 500;
+    --weight-semibold: 600;
+    --weight-bold: 700;
+
+    /* Spacing (4px grid) */
+    --space-0-5: 2px;
+    --space-1: 4px;
+    --space-1-5: 6px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-8: 32px;
+    --space-10: 40px;
+
+    /* Radius — restrained */
+    --radius-xs: 4px;
+    --radius-s: 6px;
+    --radius-m: 8px;
+    --radius-l: 10px;
+    --radius-full: 999px;
+
+    /* Elevation */
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-s: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-m: 0 4px 12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+    --shadow-l: 0 16px 40px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+    --ring: 0 0 0 3px rgba(37, 99, 235, 0.22);
+    --ring-danger: 0 0 0 3px rgba(220, 38, 38, 0.2);
+
+    /* Layout */
+    --sidebar-width: 248px;
+    --sidebar-width-collapsed: 64px;
+    --header-height: 56px;
+    --content-max: 1600px;
+    --page-padding: 24px;
+
+    /* Icon sizes */
+    --icon-xs: 14px;
+    --icon-s: 16px;
+    --icon-m: 18px;
+    --icon-l: 20px;
+
+    /* Motion */
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+    --dur-fast: 120ms;
+    --dur: 180ms;
+
+    /* Z layers */
+    --z-sidebar: 40;
+    --z-header: 30;
+    --z-dropdown: 1200;
+    --z-modal: 1500;
+    --z-toast: 21000;
+    --z-tooltip: 21500;
+
+    color-scheme: light;
+}
+
+[data-theme="dark"] {
+    --color-bg: #0B1120;
+    --color-bg-subtle: #0F172A;
+    --color-surface: #172033;
+    --color-surface-raised: #1C2740;
+    --color-surface-sunken: #131B2C;
+    --color-sidebar: #111827;
+    --color-hover: #202C40;
+    --color-active: #1E2B47;
+    --color-overlay: rgba(2, 6, 23, 0.65);
+
+    --color-border: #293548;
+    --color-border-strong: #3A4860;
+
+    --color-text: #F1F5F9;
+    --color-text-secondary: #94A3B8;
+    --color-text-tertiary: #64748B;
+    --color-text-inverse: #FFFFFF;
+
+    --color-primary: #3B82F6;
+    --color-primary-hover: #60A5FA;
+    --color-primary-soft: rgba(59, 130, 246, 0.14);
+    --color-primary-border: rgba(59, 130, 246, 0.38);
+    --color-accent: #2DD4BF;
+    --color-accent-soft: rgba(45, 212, 191, 0.12);
+
+    --color-success: #22C55E;
+    --color-success-soft: rgba(34, 197, 94, 0.12);
+    --color-success-border: rgba(34, 197, 94, 0.32);
+    --color-danger: #F87171;
+    --color-danger-hover: #FCA5A5;
+    --color-danger-soft: rgba(248, 113, 113, 0.12);
+    --color-danger-border: rgba(248, 113, 113, 0.34);
+    --color-warning: #FBBF24;
+    --color-warning-soft: rgba(251, 191, 36, 0.12);
+    --color-warning-border: rgba(251, 191, 36, 0.32);
+    --color-info: #60A5FA;
+    --color-info-soft: rgba(96, 165, 250, 0.12);
+    --color-info-border: rgba(96, 165, 250, 0.34);
+    --color-neutral: #94A3B8;
+    --color-neutral-soft: rgba(148, 163, 184, 0.12);
+    --color-neutral-border: rgba(148, 163, 184, 0.28);
+    --color-los: #FB7185;
+    --color-los-soft: rgba(251, 113, 133, 0.13);
+    --color-los-border: rgba(251, 113, 133, 0.36);
+
+    --chart-rx: #60A5FA;
+    --chart-tx: #2DD4BF;
+    --chart-grid: rgba(148, 163, 184, 0.12);
+
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-s: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --shadow-m: 0 6px 16px rgba(0, 0, 0, 0.4);
+    --shadow-l: 0 18px 44px rgba(0, 0, 0, 0.55);
+    --ring: 0 0 0 3px rgba(59, 130, 246, 0.35);
+    --ring-danger: 0 0 0 3px rgba(248, 113, 113, 0.3);
+
+    color-scheme: dark;
+}
+
+/* ---- Legacy aliases (referenced from inline styles in page scripts) ---- */
+:root,
+[data-theme="dark"] {
+    --bg-base: var(--color-bg);
+    --bg-surface: var(--color-surface-sunken);
+    --bg-card: var(--color-surface);
+    --bg-hover: var(--color-hover);
+    --bg-white: var(--color-surface);
+    --border-color: var(--color-border);
+    --text-primary: var(--color-text);
+    --text-muted: var(--color-text-secondary);
+    --text-white: var(--color-text-inverse);
+    --jdng-blue: var(--color-primary);
+    --jdng-blue-hover: var(--color-primary-hover);
+    --jdng-orange: var(--color-accent);
+    --status-up: var(--color-success);
+    --status-down: var(--color-danger);
+    --status-warn: var(--color-warning);
+    --shadow-sm: var(--shadow-xs);
+    --shadow-md: var(--shadow-s);
+    --focus-ring: var(--color-primary);
+    --space-xs: var(--space-1);
+    --space-sm: var(--space-2);
+    --space-md: var(--space-4);
+    --space-lg: var(--space-6);
+    --space-xl: var(--space-8);
+    --radius-sm: var(--radius-xs);
+    --radius-md: var(--radius-m);
+    --radius-lg: var(--radius-l);
+    --radius-xl: var(--radius-l);
+}

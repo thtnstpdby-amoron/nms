@@ -1,0 +1,17 @@
+node_modules/
+dist/
+
+.env
+.env.development
+.env.production
+
+*.log
+npm-debug.log*
+
+.DS_Store
+.vscode/
+
+# Data and secrets of an installation
+.env.*
+src/data/
+backups/

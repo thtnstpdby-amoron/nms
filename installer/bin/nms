@@ -1,0 +1,1099 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALL_DIR="/opt/nms"
+SERVICE_USER="nms"
+ENV_FILE="${INSTALL_DIR}/.env.production"
+BACKUP_DIR="${INSTALL_DIR}/backups"
+
+WORK_DIR=""
+
+cleanup() {
+    if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
+        rm -rf "$WORK_DIR"
+    fi
+}
+
+trap cleanup EXIT
+
+load_env() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        echo "Can't find ${ENV_FILE} -- is NMS installed?" >&2
+        exit 1
+    fi
+
+    set -a
+    source "$ENV_FILE"
+    set +a
+}
+
+prompt_github_token() {
+    local token
+
+    read -rsp "GitHub PAT: " token >&2
+    echo >&2
+
+    if [[ -z "$token" ]]; then
+        echo "GitHub PAT cannot be empty." >&2
+        exit 1
+    fi
+
+    printf '%s' "$token"
+}
+
+github_api() {
+    local token="$1"
+    local url="$2"
+    local response
+    local http_code
+    local -a auth=()
+    [[ -n "$token" ]] && auth=(-H "Authorization: Bearer ${token}")
+
+    if ! response=$(
+        curl -sS \
+            -w $'\n%{http_code}' \
+            "${auth[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "$url"
+    ); then
+        echo "Failed to contact GitHub API." >&2
+        echo "Check the server's Internet connection and DNS." >&2
+        return 1
+    fi
+
+    http_code="${response##*$'\n'}"
+    response="${response%$'\n'*}"
+
+    # Without a token: the caller asks for one. GitHub answers 404 for a private repo.
+    if [[ -z "$token" && "$http_code" =~ ^(401|403|404)$ ]]; then
+        return 2
+    fi
+
+    if [[ "$http_code" != "200" ]]; then
+        echo "GitHub API request failed (HTTP ${http_code})." >&2
+
+        case "$http_code" in
+            401)
+                echo "The GitHub token is invalid or expired." >&2
+                ;;
+            403)
+                echo "GitHub rejected the request. Check the token permissions or API rate limit." >&2
+                ;;
+            404)
+                echo "The GitHub repository or releases could not be found." >&2
+                ;;
+            *)
+                echo "$response" >&2
+                ;;
+        esac
+
+        return 1
+    fi
+
+    printf '%s\n' "$response"
+}
+
+cmd_status() {
+    echo "== Service =="
+    systemctl status nms --no-pager -l || true
+
+    echo
+    echo "== API service =="
+    systemctl status nms-api --no-pager -l || true
+
+    echo
+    echo "== Database connectivity =="
+
+    load_env
+
+    if PGPASSWORD="$DB_PASSWORD" psql \
+        -h "$DB_HOST" \
+        -p "$DB_PORT" \
+        -U "$DB_USER" \
+        -d "$DB_NAME" \
+        -c 'SELECT 1' >/dev/null 2>&1
+    then
+        echo "OK -- reachable"
+    else
+        echo "FAILED -- could not connect"
+    fi
+
+    echo
+    echo "== Disk space =="
+
+    df -h / | tail -1
+}
+
+cmd_logs() {
+    local unit="nms"
+    local follow=""
+
+    for arg in "$@"; do
+        case "$arg" in
+            api)
+                unit="nms-api"
+                ;;
+            -f)
+                follow="-f"
+                ;;
+        esac
+    done
+
+    if [[ -n "$follow" ]]; then
+        journalctl -u "$unit" -f
+    else
+        journalctl -u "$unit" -n 200 --no-pager
+    fi
+}
+
+# Same backups as the "Backup & Restore" page: src/services/backupService.js.
+# Runs as the service user, so the service can read and delete the files.
+backup_cli() {
+    if [[ ! -f "${INSTALL_DIR}/src/cli/backup.js" ]]; then
+        echo "This NMS version has no backup command. Run: nms update" >&2
+        exit 1
+    fi
+
+    mkdir -p "$BACKUP_DIR"
+    chown -R "${SERVICE_USER}:${SERVICE_USER}" "$BACKUP_DIR"
+
+    (cd "$INSTALL_DIR" && runuser -u "$SERVICE_USER" -- node src/cli/backup.js "$@")
+}
+
+cmd_backup() {
+    load_env
+    echo "Backing up ${DB_NAME} and the device lists..."
+
+    # Updating from a version that has no backup command yet. "nms restore" reads
+    # this file too; the device lists stay in the folder kept for the rollback.
+    if [[ "${1:-}" == "pre-update" && ! -f "${INSTALL_DIR}/src/cli/backup.js" ]]; then
+        local file
+        file="${BACKUP_DIR}/nms-pre-update-$(date +%Y%m%d-%H%M%S).sql.gz"
+        mkdir -p "$BACKUP_DIR"
+        (umask 077; PGPASSWORD="$DB_PASSWORD" pg_dump -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" "$DB_NAME" | gzip > "$file")
+        echo "Saved ${file}"
+        return
+    fi
+
+    backup_cli create "${1:-manual}"
+}
+
+cmd_backup_list() {
+    load_env
+    backup_cli list
+
+    local old
+    old=$(find "$BACKUP_DIR" -maxdepth 1 -name '*.sql.gz' | sort)
+    if [[ -n "$old" ]]; then
+        echo
+        echo "Older backups (database only):"
+        echo "$old"
+    fi
+}
+
+cmd_restore() {
+    local file="${1:-}"
+    local confirm
+    local result=0
+
+    if [[ -z "$file" ]]; then
+        echo "Usage: nms restore <backup-file>    (names: nms backup list)" >&2
+        exit 1
+    fi
+
+    load_env
+
+    if [[ "$file" != */* && ! -f "$file" ]]; then
+        file="${BACKUP_DIR}/${file}"
+    fi
+
+    if [[ ! -f "$file" ]]; then
+        echo "File not found: $file" >&2
+        exit 1
+    fi
+
+    read -rp \
+        "This will REPLACE the data in '${DB_NAME}' and the device lists. Type the database name to confirm: " \
+        confirm
+
+    if [[ "$confirm" != "$DB_NAME" ]]; then
+        echo "Confirmation did not match. Aborted."
+        exit 1
+    fi
+
+    # The service user may not be able to read the folder the file is in.
+    if [[ "$(realpath "$(dirname "$file")")" != "$(realpath -m "$BACKUP_DIR")" ]]; then
+        WORK_DIR=$(mktemp -d)
+        cp "$file" "$WORK_DIR/"
+        chown -R "${SERVICE_USER}:${SERVICE_USER}" "$WORK_DIR"
+        file="${WORK_DIR}/$(basename "$file")"
+    fi
+
+    echo "Stopping service..."
+    systemctl stop nms
+
+    echo "Restoring (a safety backup is made first)..."
+    backup_cli restore "$file" || result=$?
+
+    echo "Starting service..."
+    systemctl start nms
+
+    if [[ "$result" -ne 0 ]]; then
+        echo "The restore did not finish. See the message above." >&2
+        exit "$result"
+    fi
+
+    echo "Restore complete."
+}
+
+# This command itself is a copy outside the installation folder.
+refresh_command() {
+    if [[ -f "${INSTALL_DIR}/installer/bin/nms" ]]; then
+        install -m 755 "${INSTALL_DIR}/installer/bin/nms" /usr/local/bin/nms.new
+        mv -f /usr/local/bin/nms.new /usr/local/bin/nms
+    fi
+}
+
+cmd_create_admin() {
+    load_env
+
+    read -rp "Username: " username
+    read -rsp "Password: " password
+    echo
+
+    node - <<NODEEOF
+process.env.DB_HOST = "${DB_HOST}";
+process.env.DB_PORT = "${DB_PORT}";
+process.env.DB_NAME = "${DB_NAME}";
+process.env.DB_USER = "${DB_USER}";
+process.env.DB_PASSWORD = "${DB_PASSWORD}";
+
+const authService = require("${INSTALL_DIR}/src/services/authService.js");
+
+authService.createUser(
+    "${username}",
+    "${password}",
+    authService.ROLES.SUPER_ADMIN,
+    { areas: [] }
+)
+.then(user => {
+    console.log("Created:", user.username);
+    process.exit(0);
+})
+.catch(error => {
+    console.error("Failed:", error.message);
+    process.exit(1);
+});
+NODEEOF
+}
+
+cmd_reset_password() {
+    local username="${1:-}"
+
+    if [[ -z "$username" ]]; then
+        echo "Usage: nms reset-password <username>" >&2
+        exit 1
+    fi
+
+    load_env
+
+    read -rsp "New password: " password
+    echo
+
+    node - <<NODEEOF
+process.env.DB_HOST = "${DB_HOST}";
+process.env.DB_PORT = "${DB_PORT}";
+process.env.DB_NAME = "${DB_NAME}";
+process.env.DB_USER = "${DB_USER}";
+process.env.DB_PASSWORD = "${DB_PASSWORD}";
+
+const authService = require("${INSTALL_DIR}/src/services/authService.js");
+
+authService.changePassword("${username}", "${password}")
+.then(ok => {
+    console.log(ok ? "Password updated." : "User not found.");
+    process.exit(ok ? 0 : 1);
+})
+.catch(error => {
+    console.error("Failed:", error.message);
+    process.exit(1);
+});
+NODEEOF
+}
+
+cmd_api_key_show() {
+    load_env
+
+    if [[ -z "${INTERNAL_API_KEY:-}" ]]; then
+        echo "INTERNAL_API_KEY is not set in ${ENV_FILE}." >&2
+        exit 1
+    fi
+
+    echo "$INTERNAL_API_KEY"
+}
+
+cmd_api_key_rotate() {
+    load_env
+
+    local new_key
+    new_key=$(openssl rand -hex 32)
+
+    if grep -q '^INTERNAL_API_KEY=' "$ENV_FILE"; then
+        sed -i "s|^INTERNAL_API_KEY=.*|INTERNAL_API_KEY=${new_key}|" "$ENV_FILE"
+    else
+        printf '\nINTERNAL_API_KEY=%s\n' "$new_key" >> "$ENV_FILE"
+    fi
+
+    echo "Restarting nms-api..."
+    systemctl restart nms-api
+
+    echo
+    echo "New API key (save it now, the other program needs updating):"
+    echo "$new_key"
+}
+
+cmd_version() {
+    cat "${INSTALL_DIR}/VERSION" 2>/dev/null || echo "unknown"
+}
+
+get_releases() {
+    local token="$1"
+
+    github_api \
+        "$token" \
+        "https://api.github.com/repos/${NMS_REPO_OWNER}/${NMS_REPO_NAME}/releases?per_page=30"
+}
+
+# Sets RELEASES and GITHUB_TOKEN. A public repo needs no token; for a private one
+# it comes from NMS_GITHUB_TOKEN or is asked for.
+fetch_releases() {
+    local status=0
+
+    GITHUB_TOKEN="${NMS_GITHUB_TOKEN:-}"
+    RELEASES=$(get_releases "$GITHUB_TOKEN") || status=$?
+
+    if [[ "$status" -eq 2 ]]; then
+        echo "${NMS_REPO_OWNER}/${NMS_REPO_NAME} is not available without a token: it is private, or its name in ${ENV_FILE} is wrong."
+        GITHUB_TOKEN=$(prompt_github_token) || return 1
+        status=0
+        RELEASES=$(get_releases "$GITHUB_TOKEN") || status=$?
+    fi
+
+    return "$status"
+}
+
+parse_releases() {
+    node -e '
+const fs = require("fs");
+
+let releases;
+
+try {
+    releases = JSON.parse(fs.readFileSync(0, "utf8"));
+} catch (error) {
+    console.error("Failed to parse GitHub release data.");
+    process.exit(1);
+}
+
+if (!Array.isArray(releases)) {
+    console.error("GitHub did not return a release list.");
+    process.exit(1);
+}
+
+for (const release of releases) {
+    const asset = (release.assets || []).find(
+        asset =>
+            typeof asset.name === "string" &&
+            asset.name.endsWith(".tar.gz") &&
+            typeof asset.url === "string"
+    );
+
+    if (!release.tag_name || !asset) {
+        continue;
+    }
+
+    process.stdout.write(
+        `${release.tag_name}\t${release.prerelease ? "true" : "false"}\t${asset.url}\n`
+    );
+}
+'
+}
+
+select_release() {
+    local releases="$1"
+    local parsed_releases
+    local count
+    local selection
+    local selected_line
+    local selected_tag
+    local selected_prerelease
+    local selected_url
+
+    if ! parsed_releases=$(printf '%s' "$releases" | parse_releases); then
+        echo "Could not parse release information." >&2
+        return 1
+    fi
+
+    count=$(printf '%s\n' "$parsed_releases" | grep -cve '^[[:space:]]*$' || true)
+
+    if [[ "$count" -eq 0 ]]; then
+        echo "No downloadable releases found." >&2
+        return 1
+    fi
+
+    echo
+    echo "Available releases:"
+    echo
+
+    local i=0
+
+    while IFS=$'\t' read -r tag prerelease asset_url; do
+        [[ -z "$tag" ]] && continue
+
+        i=$((i + 1))
+
+        if [[ "$prerelease" == "true" ]]; then
+            echo "  ${i}) ${tag} [pre-release]"
+        else
+            echo "  ${i}) ${tag}"
+        fi
+    done <<< "$parsed_releases"
+
+    echo
+
+    while true; do
+        read -rp "Select release [1-${count}]: " selection
+
+        if [[ -z "$selection" ]]; then
+            selection=1
+        fi
+
+        if [[ "$selection" =~ ^[0-9]+$ ]] &&
+            (( selection >= 1 && selection <= count ))
+        then
+            break
+        fi
+
+        echo "Invalid selection."
+    done
+
+    selected_line=$(printf '%s\n' "$parsed_releases" | sed -n "${selection}p")
+
+    IFS=$'\t' read -r \
+        selected_tag \
+        selected_prerelease \
+        selected_url \
+        <<< "$selected_line"
+
+    if [[ -z "$selected_tag" || -z "$selected_url" ]]; then
+        echo "Could not find the selected release asset." >&2
+        return 1
+    fi
+
+    SELECTED_TAG="$selected_tag"
+    SELECTED_URL="$selected_url"
+}
+
+get_latest_stable_release() {
+    local releases="$1"
+
+    printf '%s' "$releases" |
+        parse_releases |
+        awk -F '\t' '$2 == "false" { print $1; exit }'
+}
+
+cmd_update_check() {
+    load_env
+
+    local current
+    local latest
+    local releases
+
+    current=$(cmd_version)
+
+    fetch_releases || exit 1
+    releases="$RELEASES"
+
+    latest=$(get_latest_stable_release "$releases")
+
+    if [[ -z "$latest" ]]; then
+        echo "Could not determine latest stable release." >&2
+        exit 1
+    fi
+
+    echo
+    echo "Current: ${current}"
+    echo "Latest stable: ${latest}"
+
+    if [[ "$current" == "$latest" ]]; then
+        echo "Already up to date."
+    else
+        echo "An update is available."
+    fi
+}
+
+restart_service_or_fail() {
+    local unit="$1"
+
+    if ! systemctl restart "$unit"; then
+        echo
+        echo "${unit} failed to restart after update."
+        echo
+        echo "Recent service logs:"
+        echo
+
+        journalctl \
+            -u "$unit" \
+            -n 50 \
+            --no-pager \
+            >&2
+
+        echo
+        echo "Run 'nms rollback' to revert."
+
+        exit 1
+    fi
+
+    sleep 2
+
+    if ! systemctl is-active --quiet "$unit"; then
+        echo
+        echo "${unit} failed to start after update."
+        echo
+        echo "Recent service logs:"
+        echo
+
+        journalctl \
+            -u "$unit" \
+            -n 50 \
+            --no-pager \
+            >&2
+
+        echo
+        echo "Run 'nms rollback' to revert."
+
+        exit 1
+    fi
+}
+
+cmd_update() {
+    load_env
+
+    local releases
+    local latest_tag
+    local latest_url
+    local work
+
+    fetch_releases || exit 1
+    releases="$RELEASES"
+
+    if ! select_release "$releases"; then
+        exit 1
+    fi
+
+    latest_tag="$SELECTED_TAG"
+    latest_url="$SELECTED_URL"
+
+    echo
+    echo "Selected release: ${latest_tag}"
+    echo
+
+    read -rp "Continue with this update? [y/N]: " confirm
+
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        echo "Update cancelled."
+        exit 0
+    fi
+
+    echo
+    cmd_backup pre-update
+
+    work=$(mktemp -d)
+    WORK_DIR="$work"
+
+    echo
+    echo "Downloading ${latest_tag}..."
+
+    local -a auth=()
+    [[ -n "$GITHUB_TOKEN" ]] && auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+
+    if ! curl -fSL \
+        "${auth[@]}" \
+        -H "Accept: application/octet-stream" \
+        -o "${work}/release.tar.gz" \
+        "$latest_url"
+    then
+        echo "Failed to download ${latest_tag}." >&2
+        exit 1
+    fi
+
+    if [[ ! -s "${work}/release.tar.gz" ]]; then
+        echo "Downloaded release archive is empty." >&2
+        exit 1
+    fi
+
+    echo
+    echo "Extracting release..."
+
+    mkdir -p "${work}/release"
+
+    if ! tar -xzf "${work}/release.tar.gz" \
+        -C "${work}/release" \
+        --strip-components=1
+    then
+        echo "Failed to extract release archive." >&2
+        exit 1
+    fi
+
+    if [[ ! -f "${work}/release/package.json" ]]; then
+        echo "Release archive does not contain package.json." >&2
+        exit 1
+    fi
+
+    if [[ ! -f "${work}/release/index.js" ]]; then
+        echo "Release archive does not contain index.js." >&2
+        exit 1
+    fi
+
+    echo
+    echo "Saving current version for rollback..."
+
+    rm -rf "${INSTALL_DIR}.previous"
+
+    cp -a \
+        "$INSTALL_DIR" \
+        "${INSTALL_DIR}.previous"
+
+    echo
+    echo "Stopping service..."
+
+    systemctl stop nms
+    systemctl stop nms-api || true
+
+    echo
+    echo "Installing release..."
+
+    rsync -a \
+        --delete \
+        --exclude='.env.production' \
+        --exclude='backups' \
+        --exclude='node_modules' \
+        "${work}/release/" \
+        "${INSTALL_DIR}/"
+
+    echo "$latest_tag" > "${INSTALL_DIR}/VERSION"
+
+    echo
+    echo "Restoring device and OLT data from previous version..."
+
+    mkdir -p "${INSTALL_DIR}/src/data"
+
+    if [[ -d "${INSTALL_DIR}.previous/src/data" ]]; then
+        cp -a \
+            "${INSTALL_DIR}.previous/src/data/." \
+            "${INSTALL_DIR}/src/data/"
+    fi
+
+    echo
+    echo "Checking API configuration..."
+
+    if ! grep -q '^API_PORT=' "$ENV_FILE"; then
+        printf '\nAPI_PORT=4001\n' >> "$ENV_FILE"
+    fi
+
+    if ! grep -q '^OLT_LIST_JSON_PATH=' "$ENV_FILE"; then
+        printf 'OLT_LIST_JSON_PATH=%s/src/data/oltlist.json\n' "$INSTALL_DIR" >> "$ENV_FILE"
+    fi
+
+    if ! grep -q '^INTERNAL_API_KEY=' "$ENV_FILE"; then
+        local generated_key
+        generated_key=$(openssl rand -hex 32)
+        printf 'INTERNAL_API_KEY=%s\n' "$generated_key" >> "$ENV_FILE"
+
+        echo
+        echo "Generated a new API key (save it now, the other program needs it):"
+        echo "$generated_key"
+    fi
+
+    echo
+    echo "Installing dependencies..."
+
+    cd "$INSTALL_DIR"
+
+    if ! npm ci --omit=dev; then
+        echo "Dependency installation failed." >&2
+        echo "Run 'nms rollback' to restore the previous version." >&2
+        exit 1
+    fi
+
+    cd "$INSTALL_DIR/api"
+
+    if ! npm ci --omit=dev; then
+        echo "API dependency installation failed." >&2
+        echo "Run 'nms rollback' to restore the previous version." >&2
+        exit 1
+    fi
+
+    cd "$INSTALL_DIR"
+
+    echo
+    echo "Applying database schema..."
+
+    if ! PGPASSWORD="$DB_PASSWORD" psql \
+        -v ON_ERROR_STOP=1 \
+        -h "$DB_HOST" \
+        -p "$DB_PORT" \
+        -U "$DB_USER" \
+        -d "$DB_NAME" \
+        -f "${INSTALL_DIR}/src/db/schema.sql"
+    then
+        echo "Schema migration failed." >&2
+        echo "Run 'nms rollback' to restore the previous version." >&2
+        exit 1
+    fi
+
+    echo
+    echo "Refreshing systemd units..."
+
+    sed "s|__INSTALL_DIR__|${INSTALL_DIR}|g; s|__SERVICE_USER__|${SERVICE_USER}|g" \
+        "${INSTALL_DIR}/installer/systemd/nms.service" \
+        > /etc/systemd/system/nms.service
+
+    sed "s|__INSTALL_DIR__|${INSTALL_DIR}|g; s|__SERVICE_USER__|${SERVICE_USER}|g" \
+        "${INSTALL_DIR}/installer/systemd/nms-api.service" \
+        > /etc/systemd/system/nms-api.service
+
+    echo
+    echo "Fixing ownership and permissions..."
+
+    chown -R \
+        "${SERVICE_USER}:${SERVICE_USER}" \
+        "$INSTALL_DIR"
+
+    chmod 750 "$INSTALL_DIR"
+
+    if [[ -f "$ENV_FILE" ]]; then
+        chmod 600 "$ENV_FILE"
+    fi
+
+    mkdir -p "$BACKUP_DIR"
+
+    chown \
+        "${SERVICE_USER}:${SERVICE_USER}" \
+        "$BACKUP_DIR"
+
+    chmod 750 "$BACKUP_DIR"
+
+    echo
+    echo "Restarting services..."
+
+    systemctl daemon-reload
+
+    restart_service_or_fail nms
+    restart_service_or_fail nms-api
+
+    refresh_command
+
+    echo
+    echo "Update complete."
+    echo "Now running ${latest_tag}."
+}
+
+cmd_rollback() {
+    if [[ ! -d "${INSTALL_DIR}.previous" ]]; then
+        echo "No previous version available." >&2
+        exit 1
+    fi
+
+    echo "Stopping service..."
+
+    systemctl stop nms || true
+    systemctl stop nms-api || true
+
+    rm -rf "${INSTALL_DIR}.rollback-failed"
+
+    echo "Restoring previous version..."
+
+    mv \
+        "$INSTALL_DIR" \
+        "${INSTALL_DIR}.rollback-failed"
+
+    mv \
+        "${INSTALL_DIR}.previous" \
+        "$INSTALL_DIR"
+
+    chown -R \
+        "${SERVICE_USER}:${SERVICE_USER}" \
+        "$INSTALL_DIR"
+
+    chmod 750 "$INSTALL_DIR"
+
+    if [[ -f "$ENV_FILE" ]]; then
+        chmod 600 "$ENV_FILE"
+    fi
+
+    echo "Starting service..."
+
+    systemctl start nms
+    systemctl start nms-api
+
+    if systemctl is-active --quiet nms && systemctl is-active --quiet nms-api; then
+        refresh_command
+        echo "Rollback successful."
+        echo "Current version: $(cmd_version)"
+    else
+        echo "Rollback completed but a service still failed to start." >&2
+        journalctl -u nms -u nms-api -n 50 --no-pager >&2
+        exit 1
+    fi
+}
+
+cmd_doctor() {
+    load_env
+
+    echo "== NMS doctor =="
+
+    echo
+    echo -n "Node version: "
+    node -v
+
+    echo
+    echo -n "Service active: "
+    systemctl is-active nms || true
+
+    echo
+    echo -n "Service enabled: "
+    systemctl is-enabled nms || true
+
+    echo
+    echo -n "API service active: "
+    systemctl is-active nms-api || true
+
+    echo
+    echo -n "API service enabled: "
+    systemctl is-enabled nms-api || true
+
+    echo
+    echo -n "Install directory: "
+
+    if [[ -d "$INSTALL_DIR" ]]; then
+        echo "OK"
+        ls -ld "$INSTALL_DIR"
+    else
+        echo "MISSING"
+    fi
+
+    echo
+    echo -n "Service user access: "
+
+    if sudo -u "$SERVICE_USER" test -x "$INSTALL_DIR"; then
+        echo "OK"
+    else
+        echo "FAILED"
+    fi
+
+    echo
+    echo -n "Database reachable: "
+
+    if PGPASSWORD="$DB_PASSWORD" psql \
+        -h "$DB_HOST" \
+        -p "$DB_PORT" \
+        -U "$DB_USER" \
+        -d "$DB_NAME" \
+        -c 'SELECT 1' >/dev/null 2>&1
+    then
+        echo "yes"
+    else
+        echo "NO"
+    fi
+
+    echo
+    echo "Disk usage:"
+
+    df -h "$INSTALL_DIR"
+
+    echo
+    echo "Required files:"
+
+    for file in \
+        "${INSTALL_DIR}/index.js" \
+        "${INSTALL_DIR}/package.json" \
+        "${INSTALL_DIR}/VERSION" \
+        "${INSTALL_DIR}/api/server.js" \
+        "${ENV_FILE}"
+    do
+        if [[ -f "$file" ]]; then
+            echo "OK: $file"
+        else
+            echo "MISSING: $file"
+        fi
+    done
+}
+
+cmd_env() {
+    load_env
+
+    echo "NODE_ENV=${NODE_ENV:-}"
+    echo "DB_HOST=${DB_HOST:-}"
+    echo "DB_PORT=${DB_PORT:-}"
+    echo "DB_NAME=${DB_NAME:-}"
+    echo "DB_USER=${DB_USER:-}"
+    echo "DB_PASSWORD=$([ -n "${DB_PASSWORD:-}" ] && echo '********' || echo '(not set)')"
+    echo "NMS_DOMAIN=${NMS_DOMAIN:-}"
+    echo "API_PORT=${API_PORT:-}"
+    echo "OLT_LIST_JSON_PATH=${OLT_LIST_JSON_PATH:-}"
+    echo "ONU_WEB_URL=${ONU_WEB_URL:-}"
+    echo "ONU_WEB_ACCESS_RANGES=${ONU_WEB_ACCESS_RANGES:-}"
+    echo "INTERNAL_API_KEY=$([ -n "${INTERNAL_API_KEY:-}" ] && echo '******** (nms api-key show)' || echo '(not set)')"
+}
+
+cmd_uninstall() {
+    read -rp \
+        "This removes the NMS service and application files. Type 'yes' to continue: " \
+        confirm
+
+    if [[ "$confirm" != "yes" ]]; then
+        echo "Aborted."
+        exit 0
+    fi
+
+    systemctl stop nms || true
+    systemctl disable nms || true
+
+    systemctl stop nms-api || true
+    systemctl disable nms-api || true
+
+    rm -f /etc/systemd/system/nms.service
+    rm -f /etc/systemd/system/nms-api.service
+
+    systemctl daemon-reload
+
+    read -rp \
+        "Also delete the database? Type 'yes' to delete: " \
+        delete_db
+
+    if [[ "$delete_db" == "yes" ]]; then
+        load_env
+
+        sudo -u postgres psql \
+            -c "DROP DATABASE IF EXISTS ${DB_NAME};" \
+            || true
+
+        sudo -u postgres psql \
+            -c "DROP ROLE IF EXISTS ${DB_USER};" \
+            || true
+    fi
+
+    rm -rf \
+        "$INSTALL_DIR" \
+        "${INSTALL_DIR}.previous" \
+        "${INSTALL_DIR}.rollback-failed"
+
+    echo "NMS uninstalled."
+}
+
+usage() {
+    cat <<EOF
+nms -- manage this NMS installation
+
+Commands:
+
+  nms status
+  nms logs [api] [-f]
+
+  nms backup
+  nms backup list
+  nms restore <backup-file>
+
+  nms create-admin
+  nms reset-password <username>
+
+  nms api-key show
+  nms api-key rotate
+
+  nms version
+
+  nms update --check
+  nms update
+
+  nms rollback
+
+  nms doctor
+  nms env
+
+  nms uninstall
+EOF
+}
+
+case "${1:-}" in
+    status)
+        cmd_status
+        ;;
+
+    logs)
+        shift
+        cmd_logs "$@"
+        ;;
+
+    backup)
+        if [[ "${2:-}" == "list" ]]; then
+            cmd_backup_list
+        else
+            cmd_backup
+        fi
+        ;;
+
+    restore)
+        shift
+        cmd_restore "${1:-}"
+        ;;
+
+    create-admin)
+        cmd_create_admin
+        ;;
+
+    reset-password)
+        shift
+        cmd_reset_password "${1:-}"
+        ;;
+
+    api-key)
+        if [[ "${2:-}" == "rotate" ]]; then
+            cmd_api_key_rotate
+        else
+            cmd_api_key_show
+        fi
+        ;;
+
+    version)
+        cmd_version
+        ;;
+
+    update)
+        if [[ "${2:-}" == "--check" ]]; then
+            cmd_update_check
+        else
+            cmd_update
+        fi
+        ;;
+
+    rollback)
+        cmd_rollback
+        ;;
+
+    doctor)
+        cmd_doctor
+        ;;
+
+    env)
+        cmd_env
+        ;;
+
+    uninstall)
+        cmd_uninstall
+        ;;
+
+    *)
+        usage
+        ;;
+esac

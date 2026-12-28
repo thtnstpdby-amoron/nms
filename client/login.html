@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Sign in · ZTE C300 Manager</title>
+    <link rel="icon" href="assets/icons/icon-192.png">
+    <meta name="theme-color" content="#F5F7FB" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0B1120" media="(prefers-color-scheme: dark)">
+
+    <script>
+        /* Apply the saved theme before first paint (no flash). Key: nms-theme ('light' | 'dark');
+           no key = follow the operating system. */
+        (function () {
+            var saved = null;
+            try { saved = localStorage.getItem('nms-theme'); } catch (e) {}
+            var theme = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+            document.documentElement.setAttribute('data-theme', theme);
+        })();
+    </script>
+
+    <link rel="stylesheet" href="./css/tokens.css">
+    <link rel="stylesheet" href="./css/base.css">
+    <link rel="stylesheet" href="./css/components/buttons.css">
+    <link rel="stylesheet" href="./css/components/forms.css">
+    <link rel="stylesheet" href="./css/components/auth.css">
+</head>
+<body>
+    <div id="app-view"></div>
+    <script type="module" src="./js/pages/login.js"></script>
+</body>
+</html>
