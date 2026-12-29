@@ -61,7 +61,7 @@ function createCustomersRouter({ customers }) {
         if (!ids.length || !ids.every(isId)) return res.status(400).json({ error: 'Choose at least one client.' });
         if (ids.length > MAX_BULK) return res.status(400).json({ error: `At most ${MAX_BULK} clients at a time.` });
         if (!['plan', 'due', 'status', 'paid'].includes(action)) return res.status(400).json({ error: 'Unknown change.' });
-        if (action === 'due' && value !== null && !isDay(value)) return res.status(400).json({ error: 'The due date is not a date.' });
+        if (action === 'due' && value !== null && !isDay(value)) return res.status(400).json({ error: 'The next payment is not a date.' });
         if (action === 'status' && !SERVICE_STATUSES.includes(value)) return res.status(400).json({ error: 'Unknown service status.' });
         if (action === 'paid') value = null;
         try {

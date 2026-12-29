@@ -422,7 +422,7 @@ export function createAssetPanel(ctx) {
             ${section('Client', `
                 ${field('customerCode', 'Client number', control('customerCode', { value: c.customerCode, max: 64 }), { hint: item ? '' : 'Empty = the next number.' })}
                 ${field('name', 'Name', control('name', { value: c.name, max: 128, required: true }), { required: true })}
-                ${field('phone', 'Phone (optional)', control('phone', { type: 'tel', value: c.phone, max: 32, placeholder: '+62 812 3456 7890' }), { span2: true, hint: 'Plan, due date and more: on the Clients page.' })}`)}
+                ${field('phone', 'Phone (optional)', control('phone', { type: 'tel', value: c.phone, max: 32, placeholder: '+62 812 3456 7890' }), { span2: true, hint: 'Plan, next payment and more: on the Clients page.' })}`)}
             ${section('Location', `
                 ${field('address', 'Address', control('address', { value: c.address, max: 500 }), { span2: true })}
                 ${locationFields(c, 'customer')}`)}

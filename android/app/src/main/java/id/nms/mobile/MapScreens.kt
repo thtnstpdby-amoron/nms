@@ -360,7 +360,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         if (c != null) {
             c.str("phone")?.let { p -> parts += ui.row(ui.button(tr("Call"), icon = R.drawable.ic_phone) { call(app, p) }, ui.button("WhatsApp", icon = R.drawable.ic_chat) { whatsApp(app, p) }, grow = setOf(0, 1), gap = 10) }
             parts += values(tr("Address") to c.str("address"), tr("Phone") to c.str("phone"), tr("Device") to deviceLabel(c.deviceState), tr("RX power") to c.optJSONObject("device")?.num("rxPowerDbm")?.let { Format.number(it, "dBm") }, tr("Plan") to c.optJSONObject("plan")?.str("name"),
-                tr("Due date") to c.str("dueOn")?.let(Format::day), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), tr("Notes") to c.str("notes"))
+                tr("Next payment") to c.str("dueOn")?.let(Format::day), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), tr("Notes") to c.str("notes"))
         }
         val size = o.num("splitterPorts")?.toInt().takeIf { a == Asset.ODP }
         if (size != null && size > 0) parts += ui.column(ui.text(ports(o)!!, 14f), ui.meter(o.optInt("usedPorts").toDouble() / size, if (o.optInt("usedPorts") >= size) colors.danger else colors.primary), gap = 6)

@@ -260,7 +260,7 @@ class ScreensTest {
         assertTrue("Change 2 clients…" in texts(app))
         tap(app, "Siti")
         tap(app, "Change 1 clients…")
-        assertEquals(listOf("Paid", "Due date…", "Plan…", "Service status…"), menu())
+        assertEquals(listOf("Paid", "Next payment…", "Plan…", "Service status…"), menu())
     }
 
     @Test fun viewerSeesRoutersButCannotControlThem() {

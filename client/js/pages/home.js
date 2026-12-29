@@ -40,7 +40,7 @@ export function renderHomePage({ appView }) {
         $('kpis').innerHTML = billing ? [
             kpi('Clients', fmtNumber(all.length), 'users', 'primary', '', `${fmtNumber(all.filter(c => c.serviceStatus === 'active').length)} active`),
             kpi('Total per month', esc(money(month, data.currency)), 'tag', 'success', '', 'Plans of active clients'),
-            kpi('Overdue', fmtNumber(late.length), 'alert', 'danger', 'late', 'Due date has passed'),
+            kpi('Overdue', fmtNumber(late.length), 'alert', 'danger', 'late', 'The payment day has passed'),
             kpi('Due in 7 days', fmtNumber(soon.length), 'calendar', 'warning', 'soon'),
             kpi('Without a plan', fmtNumber(all.filter(c => !c.plan).length), 'tag', 'accent', 'noplan'),
             kpi('Suspended', fmtNumber(all.filter(c => c.serviceStatus === 'suspended').length), 'pause', 'los', 'suspended')

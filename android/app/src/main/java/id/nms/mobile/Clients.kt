@@ -186,10 +186,10 @@ fun changeClients(app: MainActivity, anchor: View, clients: List<JSONObject>, do
     fun save(action: String, value: Any?) = app.background({ Api.call(s, "POST", "/api/customers/bulk", json("ids" to JSONArray(clients.map { it.optLong("id") }), "action" to action, "value" to value)) }) { app.toast(tr("Saved")); done() }
     fun sure(title: String, text: String, action: String, value: Any?) = if (clients.size == 1) save(action, value) else app.confirm("$title: $who", text, tr("Save")) { save(action, value) }
     app.ui.menu(anchor, listOf(
-        Item(tr("Paid"), R.drawable.ic_check_circle, sub = tr("The due date moves one month ahead")) {
-            app.confirm(tr("Paid: %s", who), listOfNotNull(clients.singleOrNull()?.str("dueOn")?.let { tr("Due now: %s", Format.day(it)) }, tr("The due date moves one month ahead, and today is saved as the last payment.")).joinToString("\n"), tr("Paid")) { save("paid", null) }
+        Item(tr("Paid"), R.drawable.ic_check_circle, sub = tr("The next payment moves one month ahead")) {
+            app.confirm(tr("Paid: %s", who), listOfNotNull(clients.singleOrNull()?.str("dueOn")?.let { tr("Next payment now: %s", Format.day(it)) }, tr("The next payment moves one month ahead, and today is saved as the last payment.")).joinToString("\n"), tr("Paid")) { save("paid", null) }
         },
-        Item(tr("Due date…"), R.drawable.ic_calendar) { pickDay(app, clients[0].str("dueOn")) { sure(tr("Due date"), Format.day(it), "due", it) } },
+        Item(tr("Next payment…"), R.drawable.ic_calendar) { pickDay(app, clients[0].str("dueOn")) { sure(tr("Next payment"), Format.day(it), "due", it) } },
         Item(tr("Plan…"), R.drawable.ic_tag) {
             app.background({ Api.call(s, "GET", "/api/billing/plans") }) { answer ->
                 val plans = answer.optJSONArray("plans").map { it }.filter { it.optBoolean("active") }
@@ -241,7 +241,7 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
             Item(tr("Open the ONU"), R.drawable.ic_onu) { app.push(OnuScreen(app, net!!.optString("oltId"), net.optString("onuIndex"), c.optString("name"))) }.takeIf { net?.str("onuIndex") != null },
             Item(tr("Way to the OLT"), R.drawable.ic_topology) { app.push(AssetScreen(app, Asset.CUSTOMER, id)) }.takeIf { Roles.hasOltAccess(role) },
             Item(tr("Delete"), R.drawable.ic_trash, danger = true) {
-                app.confirm(tr("Delete %s?", c.optString("name")), tr("The contact data, the plan and the due date are deleted. The device itself is not changed."), tr("Delete"), danger = true) { app.background({ api("DELETE", "/api/ftth/customers/$id") }) { app.toast(tr("Deleted")); app.back() } }
+                app.confirm(tr("Delete %s?", c.optString("name")), tr("The contact data, the plan and the payment dates are deleted. The device itself is not changed."), tr("Delete"), danger = true) { app.background({ api("DELETE", "/api/ftth/customers/$id") }) { app.toast(tr("Deleted")); app.back() } }
             }.takeIf { d.optBoolean("canEdit") }).ifEmpty { listOf(Item(tr("Refresh"), R.drawable.ic_refresh) { refresh() }) })
     })
 
@@ -266,7 +266,7 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
         heading(tr("Plan and payment"), if (d.optBoolean("canBill")) ui.chip(tr("Change…"), true) { v -> changeClients(app, v, listOf(c)) { refresh() } } else null)
         add(group(listOfNotNull(
             Row(tr("Plan"), end = plan?.str("name") ?: tr("No plan")), plan?.let { Row(tr("Price per month"), end = money(it.optDouble("price"), it.str("currency"))) }, plan?.let(::planSpeed)?.let { Row(tr("Speed (down / up)"), end = it) },
-            Row(tr("Due date"), end = Format.day(c.str("dueOn")), tone = colors.due(dueState(c))), Row(tr("Last paid"), end = Format.day(c.str("lastPaidOn"))), c.str("billingNotes")?.let { Row(tr("Payment notes"), it) })))
+            Row(tr("Next payment"), c.str("lastPaidOn")?.let { tr("Last paid: %s", Format.day(it)) } ?: "", Format.day(c.str("dueOn")), colors.due(dueState(c))), c.str("billingNotes")?.let { Row(tr("Payment notes"), it) })))
 
         heading(tr("Device"))
         if (state == "none") add(ui.text(tr("No device yet."), 14f, colors.muted)) else {
@@ -333,7 +333,7 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
         fun choice(key: String, label: String, first: String, values: List<String>) = Field(key, label, Kind.SELECT, v(key, first), values.map { Option(it, optionLabel(it)) })
         val billFields = if (!bills) emptyList() else listOf(
             Field("servicePlanId", tr("Plan"), Kind.SELECT, v("servicePlanId"), listOf(Option("", tr("No plan"))) + plans.map { Option(it.optString("id"), it.optString("name"), planLine(it, billing.str("currency"))) }),
-            Field("dueOn", tr("Due date"), Kind.DATE, v("dueOn")), Field("lastPaidOn", tr("Last paid"), Kind.DATE, v("lastPaidOn")), Field("billingNotes", tr("Payment notes"), Kind.LINES, v("billingNotes"), max = 1000))
+            Field("dueOn", tr("Next payment"), Kind.DATE, v("dueOn")), Field("billingNotes", tr("Payment notes"), Kind.LINES, v("billingNotes"), max = 1000))
         val fields = listOf(
             Field("name", tr("Name"), value = v("name"), required = true, max = 128), Field("customerCode", tr("Client number"), value = v("customerCode"), max = 64, hint = if (id == null) tr("Empty: next number") else ""),
             Field("phone", tr("Phone"), Kind.PHONE, v("phone"), max = 32), Field("phone2", tr("Second phone"), Kind.PHONE, v("phone2"), max = 32), Field("email", tr("E-mail"), value = v("email"), max = 128), Field("address", tr("Address"), Kind.LINES, v("address"), max = 500),

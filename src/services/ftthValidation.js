@@ -190,7 +190,7 @@ function parseCustomer(body, { partial = false, codeRequired = false } = {}) {
         f('serviceStatus', (b) => ({ service_status: oneOf(b, 'serviceStatus', 'Service status', SERVICE_STATUSES, { fallback: partial ? undefined : 'not_started' }) })),
         f('installedOn', (b) => ({ installed_on: date(b, 'installedOn', 'Installation date') })),
         f('servicePlanId', (b) => ({ service_plan_id: int(b, 'servicePlanId', 'Service plan', { min: 1, max: 2147483647 }) })),
-        f('dueOn', (b) => ({ due_on: date(b, 'dueOn', 'Due date') })),
+        f('dueOn', (b) => ({ due_on: date(b, 'dueOn', 'Next payment') })),
         f('lastPaidOn', (b) => ({ last_paid_on: date(b, 'lastPaidOn', 'Last payment') })),
         f('billingNotes', (b) => ({ billing_notes: text(b, 'billingNotes', 'Billing notes', { max: 2000 }) })),
         f('technicianNotes', (b) => ({ technician_notes: text(b, 'technicianNotes', 'Technician notes', { max: 4000 }) })),

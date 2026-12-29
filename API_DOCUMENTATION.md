@@ -47,7 +47,7 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/backup/upload` | Upload a backup archive to restore from (SA(HAL)). Raw `application/octet-stream` body, 512 MB limit. |
 | GET/POST | `/api/billing/plans` | Service plans with price and number of clients; add one (admin, SA(HAL)). |
 | PATCH/DELETE | `/api/billing/plans/:id` | Change or delete a plan (admin, SA(HAL)). A plan in use cannot be deleted. |
-| GET | `/api/customers` | All clients of the caller's areas with plan, due date and the state of their device. Technicians get no OLT, PON or router data. |
+| GET | `/api/customers` | All clients of the caller's areas with plan, next payment (`dueOn`) and the state of their device. Technicians get no OLT, PON or router data. |
 | GET | `/api/customers/options` | Networks, ODPs with free ports and devices without a client, for the client form. |
 | GET | `/api/customers/:id`, `/api/customers/:id/history` | One client with device metrics; the signal over time (`?range=1h\|6h\|24h\|7d\|30d`). |
 | POST | `/api/customers/from-devices` | Make a client for every ONU that has none. |
@@ -75,7 +75,7 @@ Which role may do what is in `src/utils/roles.js`:
 | Routers | yes | no | no | no | look |
 | Alerts and problems | yes | no | yes | no | no |
 | Clients | edit | edit | edit | look | no |
-| Plans, due dates, payments | edit | edit | look | look | no |
+| Plans, next payment, payments | edit | edit | look | look | no |
 | Map | edit | clients | edit | look | look |
 | Jobs (beta) | gives them | no | own jobs, asks for jobs | own jobs | no |
 

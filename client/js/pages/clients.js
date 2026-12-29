@@ -21,7 +21,7 @@ const GROUPS = {
     plan: ['Plan', c => c.plan?.name ?? 'No plan'],
     service: ['Service status', c => SERVICE_STATUS[c.serviceStatus]?.label ?? c.serviceStatus],
     device: ['Device state', c => DEVICE_STATES[c.device.state] ?? 'Not known'],
-    due: ['Due date', c => ({ late: '1 Overdue', soon: '2 Due in 7 days', ok: '3 Later' })[dueState(c)] ?? '4 No due date']
+    due: ['Next payment', c => ({ late: '1 Overdue', soon: '2 Due in 7 days', ok: '3 Later' })[dueState(c)] ?? '4 No payment date']
 };
 const DOWN = ['los', 'offline', 'power'];
 const FILTERS = {
@@ -62,7 +62,7 @@ export function renderClientsPage({ appView }) {
                 <div class="toolbar"><div class="chip-row" id="cl-chips" role="group" aria-label="Filter"></div></div>
                 <div class="table-scroll"><table class="data-table">
                     <thead><tr><th class="td-select" data-pick hidden><input type="checkbox" class="row-select-checkbox" id="cl-page" aria-label="Select this page"></th>
-                        <th>Client</th><th>Address</th><th>Phone</th><th>Device</th><th class="align-right">Signal</th><th>Plan</th><th>Due date</th><th>Service</th></tr></thead>
+                        <th>Client</th><th>Address</th><th>Phone</th><th>Device</th><th class="align-right">Signal</th><th>Plan</th><th>Next payment</th><th>Service</th></tr></thead>
                     <tbody id="cl-rows"></tbody>
                 </table></div>
                 <div class="table-footer"><span id="cl-count"></span>
@@ -72,7 +72,7 @@ export function renderClientsPage({ appView }) {
                 <span class="bulk-count" id="cl-bulk-n"></span>
                 <button type="button" class="btn btn-sm btn-primary" data-bulk="paid">${icon('checkCircle')}Paid</button>
                 <button type="button" class="btn btn-sm" data-bulk="plan">${icon('tag')}Plan…</button>
-                <button type="button" class="btn btn-sm" data-bulk="due">${icon('calendar')}Due date…</button>
+                <button type="button" class="btn btn-sm" data-bulk="due">${icon('calendar')}Next payment…</button>
                 <button type="button" class="btn btn-sm" data-bulk="status">Service…</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-bulk="clear">${icon('x')}Clear</button>
             </div>

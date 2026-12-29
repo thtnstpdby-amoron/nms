@@ -61,10 +61,10 @@ export function renderClientPage({ appView }) {
                 ${card('tag', 'Plan and payment', kv([
                     ['Plan', c.plan ? `<strong>${esc(c.plan.name)}</strong>${planSpeed(c.plan) ? ` · ${esc(planSpeed(c.plan))}` : ''}` : '<span class="text-tertiary">No plan</span>'],
                     c.plan && ['Price per month', esc(money(c.plan.price, data.currency))],
-                    ['Due date', dueHtml(c)], ['Last paid', esc(fmtDay(c.lastPaidOn))],
+                    ['Next payment', dueHtml(c) + (c.lastPaidOn ? `<div class="text-xs text-tertiary">Last paid: ${esc(fmtDay(c.lastPaidOn))}</div>` : '')],
                     ['Installed on', esc(fmtDay(c.installedOn))], ['Installation', esc(INSTALLATION_STATUS[c.installationStatus]?.label ?? c.installationStatus)],
                     c.billingNotes && ['Payment notes', `<span class="pre">${esc(c.billingNotes)}</span>`]
-                ]), data.canBill ? '<button type="button" class="btn btn-sm btn-primary" data-act="paid">Paid</button><button type="button" class="btn btn-sm" data-act="plan">Plan…</button><button type="button" class="btn btn-sm" data-act="due">Due date…</button>' : '')}
+                ]), data.canBill ? '<button type="button" class="btn btn-sm btn-primary" data-act="paid">Paid</button><button type="button" class="btn btn-sm" data-act="plan">Plan…</button><button type="button" class="btn btn-sm" data-act="due">Next payment…</button>' : '')}
                 ${card('onu', 'Device', d.state === 'none' ? emptyState({ iconName: 'onu', title: 'No device yet' }) : kv([
                     ['State', `${deviceBadge(d)} ${esc(deviceSince(d))}`], ['Signal received', rxText(d.rxPowerDbm)], ['Signal sent', num(d.txPowerDbm, 'dBm', 2)],
                     ['Temperature', num(d.temperatureC, '°C')], ['Voltage', num(d.voltageV, 'V', 2)], ['Bias current', num(d.biasCurrentMa, 'mA')], ['Distance', d.distanceMeters == null ? null : `${d.distanceMeters} m`],
@@ -98,7 +98,7 @@ export function renderClientPage({ appView }) {
         else if (act === 'job') { if (await openJobForm({ customerId: id })) load(); }
         else if (['paid', 'plan', 'due'].includes(act)) { if (await changeClients([c], act)) load(); }
         else if (act === 'delete') {
-            if (!await confirmDialog({ title: 'Delete client?', message: `<strong>${esc(c.name)}</strong> (${esc(c.code)})`, impacts: ['The contact data, the plan and the due date are deleted.', 'The ODP port becomes free. The device itself is not changed.'], tone: 'danger', confirmLabel: 'Delete client' })) return;
+            if (!await confirmDialog({ title: 'Delete client?', message: `<strong>${esc(c.name)}</strong> (${esc(c.code)})`, impacts: ['The contact data, the plan and the payment dates are deleted.', 'The ODP port becomes free. The device itself is not changed.'], tone: 'danger', confirmLabel: 'Delete client' })) return;
             try { await api(`/api/ftth/customers/${id}`, { method: 'DELETE' }); toast({ title: 'Client deleted', message: c.name, tone: 'success' }); window.location.hash = '#/clients'; } catch (err) { toast({ title: 'Not deleted', message: err.message, tone: 'danger' }); }
         }
     });

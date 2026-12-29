@@ -41,7 +41,7 @@ The rules are in `Roles.kt` and follow `client/js/utils/roles.js` and `oltModule
 |---|---|---|---|---|---|
 | Tabs (between Home and More) | Jobs, Clients, Map | OLT, Jobs, Map | Clients, Plans, Map | OLT, Routers, Map | OLT, Routers, Map |
 | Clients | look | edit | edit | edit | no |
-| Plans, due dates, payments | look | look | edit | edit | no |
+| Plans, next payment, payments | look | look | edit | edit | no |
 | Jobs (beta) | own jobs | own jobs, asks for jobs | no | gives jobs to a team | no |
 | Alerts (bell at the top), problems | no | yes | no | yes | no |
 | Own position always on the map | yes | yes | no | no | no |

@@ -94,8 +94,7 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
                     ${field('address', 'Address', `<textarea class="input-field" id="cf-address" data-f="address" rows="2" maxlength="500">${esc(c.address ?? '')}</textarea>`, 'span-2')}`)}
                 ${canBill ? part('Plan and payment', `
                     ${select('servicePlanId', 'Plan', option('', 'No plan', !c.servicePlanId) + plans.filter(p => p.active || p.id === c.servicePlanId).map(p => option(p.id, [p.name, planSpeed(p), money(p.price, currency)].filter(Boolean).join(' · '), p.id === c.servicePlanId)).join(''))}
-                    ${input('dueOn', 'Due date', { type: 'date' })}
-                    ${input('lastPaidOn', 'Last paid on', { type: 'date' })}
+                    ${input('dueOn', 'Next payment', { type: 'date' })}
                     ${field('billingNotes', 'Payment notes', `<textarea class="input-field" id="cf-billingNotes" data-f="billingNotes" rows="2" maxlength="1000">${esc(c.billingNotes ?? '')}</textarea>`, 'span-2')}`) : ''}
                 ${part('Service', `
                     ${select('serviceStatus', 'Service', statusOptions(SERVICE_STATUS, c.serviceStatus ?? 'not_started'))}
@@ -177,9 +176,9 @@ export async function changeClients(clients, action) {
     const now = same(c => c.plan?.id ?? 0);
     const parts = {
         plan: ['Plan', 'A plan the client already has is replaced.', () => `<select class="input-field w-fill" data-f="v" aria-label="Plan">${now === undefined ? '<option value="">Choose a plan…</option>' : ''}${option('none', 'No plan', now === 0)}${plans.filter(p => p.active || p.id === now).map(p => option(p.id, [p.name, planSpeed(p), money(p.price, currency)].filter(Boolean).join(' · '), p.id === now)).join('')}</select>`],
-        due: ['Due date', 'The day the next payment is due.', () => `<input type="date" class="input-field w-fill" data-f="v" aria-label="Due date" value="${esc(same(c => c.dueOn) ?? '')}">`],
+        due: ['Next payment', 'The day the client has to pay next.', () => `<input type="date" class="input-field w-fill" data-f="v" aria-label="Next payment" value="${esc(same(c => c.dueOn) ?? '')}">`],
         status: ['Service status', '', () => `<select class="input-field w-fill" data-f="v" aria-label="Service status">${statusOptions(SERVICE_STATUS, same(c => c.serviceStatus))}</select>`],
-        paid: ['Payment received', 'The due date moves one month ahead, and today is saved as the last payment.', () => clients.length === 1 ? `<p>Due now: <strong>${esc(fmtDay(clients[0].dueOn))}</strong></p>` : '']
+        paid: ['Payment received', 'The next payment moves one month ahead, and today is saved as the last payment.', () => clients.length === 1 ? `<p>Next payment now: <strong>${esc(fmtDay(clients[0].dueOn))}</strong></p>` : '']
     };
     const [title, hint, control] = parts[action];
     return new Promise((resolve) => {
