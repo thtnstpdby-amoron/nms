@@ -55,7 +55,7 @@ router.post('/create-admin', async (req, res) => {
             String(username).trim(),
             password,
             authService.ROLES.SUPER_ADMIN,
-            { areas: [] }
+            { first: true }
         );
 
         logger.info('SETUP', `Initial SA(HAL) account "${user.username}" created via setup wizard.`);

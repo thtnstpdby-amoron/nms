@@ -6,7 +6,7 @@ const { sendToClient } = require('../broadcast.js');
 const logger = require('../../utils/logger.js');
 const { logActivity } = require('../../services/activityLogger.js');
 const servicePlans = require('../../services/servicePlanService.js');
-const { canSeePlans } = require('../../utils/roles.js');
+const { canSeeCustomers } = require('../../utils/roles.js');
 const { RETRY_CODES } = require('../dbConflicts.js');
 
 async function handleAddOlt(cmd, ctx) {
@@ -147,13 +147,13 @@ async function handleGetOltDetail(cmd, ctx) {
 
     const onus = await topologyService.attachTopologyToOnus(cmd.id, rawOnus);
 
-    // The plan and its price are not for every role (utils/roles.js).
-    if (canSeePlans(ctx.session?.role)) {
+    // The client and the plan are not for every role (utils/roles.js).
+    if (canSeeCustomers(ctx.session?.role)) {
         try {
-            const plans = await servicePlans.plansOfOlt(cmd.id);
-            onus.forEach((o, i) => { onus[i] = { ...o, servicePlan: plans.get(String(o.index)) ?? null }; });
+            const clients = await servicePlans.clientsOfOlt(cmd.id);
+            onus.forEach((o, i) => { onus[i] = { ...o, servicePlan: null, customer: null, ...clients.get(String(o.index)) }; });
         } catch (err) {
-            logger.error('BILLING', `Failed to read the service plans of OLT ${cmd.id}: ${err.message}`);
+            logger.error('BILLING', `Failed to read the clients of OLT ${cmd.id}: ${err.message}`);
         }
     }
 

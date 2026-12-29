@@ -5,13 +5,13 @@
 // formats it. Lines on the map are LOGICAL links between recorded records,
 // drawn as straight dashed lines: they are not cable routes.
 
-export const HOP_LABEL = { customer: 'Customer', onu: 'ONU', odp: 'ODP', odc: 'ODC', otb: 'OTB', olt: 'OLT' };
+export const HOP_LABEL = { customer: 'Client', onu: 'ONU', odp: 'ODP', odc: 'ODC', otb: 'OTB', olt: 'OLT' };
 export const HOP_ICON = { customer: 'user', onu: 'onu', odp: 'pin', odc: 'archive', otb: 'server', olt: 'olt' };
 
-// editorOnly: the server refuses it (403) unless the user may edit the
-// topology (admin, SA(HAL), lead-technician); the menu only mirrors that.
+// editorOnly: the server refuses it (403) unless the user may edit clients
+// (admin, SA(HAL), lead-technician); the menu only mirrors that.
 export const EXPORT_KINDS = [
-    { kind: 'customer', label: 'Customers', needs2b: true, editorOnly: true },
+    { kind: 'customer', label: 'Clients', needs2b: true, editorOnly: true },
     { kind: 'odp', label: 'ODPs', needs2b: false },
     { kind: 'odc', label: 'ODCs', needs2b: true },
     { kind: 'otb', label: 'OTBs', needs2b: true },

@@ -7,11 +7,10 @@ const logger = require('../../utils/logger.js');
 
 const router = express.Router();
 
-// Backup & Restore (spec section 21). Admin-only: a restore replaces the
+// Backup & Restore (spec section 21). SA(HAL) only: a restore replaces the
 // whole database.
 function requireAdmin(req, res, next) {
-    const role = req.session?.role;
-    if (role === 'admin' || authService.isSuperAdmin(role)) return next();
+    if (authService.isSuperAdmin(req.session?.role)) return next();
     res.status(403).json({ error: 'You do not have permission to manage backups.' });
 }
 

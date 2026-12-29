@@ -12,11 +12,11 @@ import android.widget.Switch
 import android.widget.TextView
 import java.time.LocalDate
 
-enum class Kind { TEXT, LINES, NUMBER, DECIMAL, PASSWORD, SELECT, MANY, SWITCH, DATE }
+enum class Kind { TEXT, LINES, NUMBER, DECIMAL, PASSWORD, SELECT, MANY, SWITCH, DATE, PLACE, PHONE }
 
 class Option(val value: String, val label: String = value, val sub: String = "")
 
-/** One value of a form. MANY keeps its values separated by newlines, SWITCH uses "true"/"false". */
+/** One value of a form. MANY keeps its values separated by newlines, SWITCH uses "true"/"false", PLACE "latitude,longitude". */
 class Field(
     val key: String, val label: String, val kind: Kind = Kind.TEXT, var value: String = "", var options: List<Option> = emptyList(),
     val hint: String = "", val required: Boolean = false, val help: String = "", val max: Int = 0, val visible: (Map<String, String>) -> Boolean = { true }
@@ -83,6 +83,7 @@ class Form(private val ui: Ui, val fields: List<Field>, private val onChange: (S
 
     private fun shown(f: Field): String = when (f.kind) {
         Kind.MANY -> f.value.split("\n").filter { it.isNotEmpty() }.joinToString { v -> f.options.find { it.value == v }?.label ?: v }.ifEmpty { f.hint.ifEmpty { tr("Choose…") } }
+        Kind.PLACE -> f.value.replace(",", ", ").ifEmpty { tr("Choose on the map…") }
         Kind.DATE -> f.value.ifEmpty { tr("Choose…") }
         else -> f.options.find { it.value == f.value }?.label ?: f.value.ifEmpty { f.hint.ifEmpty { tr("Choose…") } }
     }
@@ -95,6 +96,11 @@ class Form(private val ui: Ui, val fields: List<Field>, private val onChange: (S
                 val at = try { LocalDate.parse(f.value) } catch (_: Exception) { LocalDate.now() }
                 DatePickerDialog(ui.c, { _, y, m, d -> changed(f, "%04d-%02d-%02d".format(java.util.Locale.ROOT, y, m + 1, d)); (v as TextView).text = shown(f) }, at.year, at.monthValue - 1, at.dayOfMonth).show()
             }
+            Kind.PLACE -> ui.select(shown(f)) { v -> (ui.c as MainActivity).let { app -> app.push(PickPlaceScreen(app, placeOf(f.value)) { lat, lng ->
+                changed(f, placeText(lat to lng))
+                (v as TextView).text = shown(f)
+                app.back()
+            }) } }.apply { val d = ui.c.getDrawable(R.drawable.ic_map_pin)!!.mutate(); d.setBounds(0, 0, ui.dp(18), ui.dp(18)); d.setTint(ui.colors.primary); setCompoundDrawablesRelative(d, null, compoundDrawablesRelative[2], null); compoundDrawablePadding = ui.dp(10) }
             Kind.SWITCH -> Switch(ui.c).apply {
                 text = f.label
                 textSize = 15f
@@ -105,6 +111,7 @@ class Form(private val ui: Ui, val fields: List<Field>, private val onChange: (S
             }
             else -> ui.input(f.hint, when (f.kind) {
                 Kind.NUMBER -> InputType.TYPE_CLASS_NUMBER
+                Kind.PHONE -> InputType.TYPE_CLASS_PHONE
                 Kind.DECIMAL -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
                 Kind.PASSWORD -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 Kind.LINES -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -134,6 +141,13 @@ class Form(private val ui: Ui, val fields: List<Field>, private val onChange: (S
             }
         })
     }
+}
+
+fun placeText(at: Pair<Double, Double>?) = at?.let { "${it.first},${it.second}" } ?: ""
+/** "-6.2, 106.8", also as copied from another map. */
+fun placeOf(text: String): Pair<Double, Double>? {
+    val n = Regex("-?\\d+(?:\\.\\d+)?").findAll(text).map { it.value.toDouble() }.toList()
+    return if (n.size == 2 && n[0] in -90.0..90.0 && n[1] in -180.0..180.0) n[0] to n[1] else null
 }
 
 /**

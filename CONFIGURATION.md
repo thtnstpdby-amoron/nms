@@ -55,11 +55,12 @@ Devices are **not** configured via environment variables. After logging in:
 
 ## Users, roles, and areas
 
-The first admin account is created once, at `/setup`, right after install
+The first SA(HAL) account is created once, at `/setup`, right after install
 (this endpoint disables itself after the first account exists). Additional
-users, their roles (`super-admin` / `lead-technician` / `technician`), and
+users, their roles (`SA(HAL)`, `admin`, `lead-technician`, `technician`, `viewer`; see the
+table in `API_DOCUMENTATION.md`), and
 area assignments are managed from the **Manage Users** / **Manage Areas**
-screens under the account menu — this is a pre-existing multi-user,
+screens by any SA(HAL) user — this is a pre-existing multi-user,
 area-scoped access control system, preserved as-is per the instruction not to
 remove working features even though a single-administrator setup doesn't
 require it.

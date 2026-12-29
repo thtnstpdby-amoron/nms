@@ -19,12 +19,17 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
     private class Sample(val t: Long, val rx: Double, val tx: Double)
     private val samples = ArrayDeque<Sample>()
     private var traffic: FrameLayout? = null
-    /** Technicians see first what needs them. */
-    private val technician get() = Roles.isTechnician(role)
     private val problems = Data { api("GET", "/api/problems") }
-    private val jobs = Data { api("GET", "/api/jobs?mine=1").optJSONArray("jobs").map { it }.filter(::jobOpen) }
-    override val poll get() = technician
-    override fun refresh() { if (technician) { problems.load(); jobs.load() } }
+    private val jobs = Data { api("GET", if (role == Roles.TECHNICIAN) "/api/jobs?mine=1" else "/api/jobs").optJSONArray("jobs").map { it }.filter { jobOpen(it) || needsAnswer(it) } }
+    private val clients = Data { api("GET", "/api/customers") }
+    /** People without OLTs start with their clients. */
+    private val seesOlts get() = Roles.hasOltAccess(role)
+    override val poll get() = role != Roles.VIEWER
+    override fun refresh() {
+        if (Roles.canSeeAlerts(role)) problems.load()
+        if (Roles.canSeeJobs(role)) jobs.load()
+        if (!seesOlts) clients.load()
+    }
 
     override val subtitle get() = when (LocalTime.now().hour) {
         in 4..10 -> tr("Good morning, %s", session.username)
@@ -35,7 +40,7 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
 
     private val routers get() = if (Roles.canSeeRouters(role)) live.routers else null
 
-    override fun state() = listOf(live.olts, routers?.map { it.id to it.status }, live.alerts, problems.state, jobs.state)
+    override fun state() = listOf(live.olts, routers?.map { it.id to it.status }, live.alerts, problems.state, jobs.state, clients.state)
 
     override fun update() {
         super.update()
@@ -53,8 +58,30 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
 
     override fun build() {
         traffic = null
+        if (Roles.canSeeJobs(role)) jobsPart()
+        if (role == Roles.ADMIN) return billingPart()
+        if (!seesOlts) return clientsPart()
         val olts = live.olts ?: return add(busy())
-        if (technician) return buildForTechnician(olts)
+        if (role == Roles.LEAD_TECHNICIAN) { problemsPart(); return oltsPart(olts) }
+        networkPart(olts)
+        if (Roles.canSeeAlerts(role)) problemsPart()
+        oltsPart(olts)
+        if (Roles.canSeeAlerts(role) && live.alerts.isNotEmpty()) {
+            heading(tr("Latest alerts"))
+            add(group(live.alerts.take(4).map { alertRow(it) }))
+        }
+    }
+
+    private fun jobsPart() {
+        val action = jobAction(app)
+        heading(if (role == Roles.TECHNICIAN) tr("My jobs") else tr("Active jobs"), if (action == null) ui.pill("Beta", colors.primary) else ui.chip("+ " + action.label, true) { action.onClick(it) })
+        val list = jobs.value ?: return add(if (jobs.error != null) ui.text(tr("Could not load") + ": " + jobs.error, 14f, colors.muted) else ui.text(tr("Loading…"), 14f, colors.muted))
+        if (list.isEmpty()) add(ui.surface(ui.row(ui.badge(R.drawable.ic_check_circle, colors.success, 36), ui.text(tr("No open jobs"), 14f, colors.muted), grow = setOf(1), gap = 12), 14))
+        else add(group(list.sortedBy { !needsAnswer(it) }.take(4).map { jobRow(it) }))
+        if (list.size > 4) add(ui.button(tr("Show all %d", list.size)) { app.openJobs() })
+    }
+
+    private fun networkPart(olts: List<Olt>) {
         val total = olts.sumOf { it.total }
         val online = olts.sumOf { it.online }
         val offline = olts.sumOf { it.offline }
@@ -64,18 +91,20 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
         ring.animateIn()
         fun legend(color: Int, label: String, n: Int) = ui.row(ui.dot(color), ui.text(label, 14f, colors.muted), ui.text("$n", 16f, bold = true), grow = setOf(1), gap = 8)
         val hero = ui.row(FrameLayout(app).apply { addView(ring, FrameLayout.LayoutParams(ui.dp(132), ui.dp(132))) },
-            ui.column(ui.text(tr("Customers (ONU)"), 13f, colors.muted), ui.text("$total", 28f, bold = true),
+            ui.column(ui.text(tr("Client devices (ONU)"), 13f, colors.muted), ui.text("$total", 28f, bold = true),
                 legend(colors.success, tr("Online"), online), legend(colors.danger, tr("Offline"), offline), legend(colors.muted, tr("Unknown"), unknown), gap = 5),
             grow = setOf(1), gap = 20)
-        add(ui.surface(hero, 18).apply { setOnClickListener { app.select(Tab.OLTS) } })
+        add(ui.surface(hero, 18).apply { setOnClickListener { app.select(Tab.OLTS) } }, 18)
 
         val upOlts = olts.count { isUp(it.status) }
-        val active = live.alerts.count { !it.resolved }
         val weak = olts.sumOf { it.weak }
         val tiles = arrayListOf(
             tile(R.drawable.ic_olt, "$upOlts/${olts.size}", tr("OLTs online"), if (upOlts == olts.size) colors.success else colors.danger) { app.select(Tab.OLTS) },
-            tile(R.drawable.ic_signal, "$weak", tr("Weak signal"), if (weak > 0) colors.warning else colors.success) { app.select(Tab.OLTS) },
-            tile(R.drawable.ic_bell, "$active", tr("Active alerts"), if (active > 0) colors.danger else colors.success) { app.select(Tab.ALERTS) })
+            tile(R.drawable.ic_signal, "$weak", tr("Weak signal"), if (weak > 0) colors.warning else colors.success) { if (Roles.canSeeAlerts(role)) app.push(ProblemsScreen(app, Problem.WEAK)) else app.select(Tab.OLTS) })
+        if (Roles.canSeeAlerts(role)) {
+            val active = live.alerts.count { !it.resolved }
+            tiles += tile(R.drawable.ic_bell, "$active", tr("Active alerts"), if (active > 0) colors.danger else colors.success) { app.push(AlertsScreen(app)) }
+        }
         routers?.let { r ->
             val up = r.count { isUp(it.status) }
             tiles.add(1, tile(R.drawable.ic_router, "$up/${r.size}", tr("Routers online"), if (up == r.size) colors.success else colors.danger) { app.select(Tab.ROUTERS) })
@@ -87,47 +116,73 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
             traffic = FrameLayout(app).apply { minimumHeight = ui.dp(216) }
             add(ui.surface(traffic!!, 14))
         }
-
-        heading("OLT")
-        if (olts.isEmpty()) add(ui.empty(tr("No OLTs"), tr("No OLTs are assigned to your areas."), R.drawable.ic_olt))
-        olts.sortedBy { isUp(it.status) }.take(6).forEach { add(oltCard(it), 10) }
-        if (olts.size > 6) add(ui.button(tr("Show all %d", olts.size)) { app.select(Tab.OLTS) })
-
-        if (live.alerts.isNotEmpty()) {
-            heading(tr("Latest alerts"))
-            add(group(live.alerts.take(4).map { alertRow(it) }))
-        }
     }
 
-    private fun buildForTechnician(olts: List<Olt>) {
-        val mine = jobs.value.orEmpty()
-        if (mine.isNotEmpty()) {
-            heading(tr("My jobs"), ui.pill("Beta", colors.primary))
-            add(group(mine.take(3).map { jobRow(it, who = false) }))
-            if (mine.size > 3) add(ui.button(tr("Show all %d", mine.size)) { app.push(WorkJobsScreen(app)) })
-        }
-
-        heading(tr("Problems now"))
-        val p = problems.value
-        if (p == null) add(problems.placeholder()) else {
-            if (problems.error != null) add(ui.note(tr("This list may be old: %s", problems.error), colors.warning))
-            p.optJSONArray("olts").map { it }.forEach { o -> add(ui.note(tr("%s does not answer. Its ONUs are not known.", o.optString("name")), colors.danger, R.drawable.ic_olt)) }
-            val counts = p.optJSONObject("counts") ?: JSONObject()
-            add(ui.grid(Problem.entries.map { k ->
-                val n = counts.optInt(k.key)
-                tile(k.icon, "$n", k.label, if (n > 0) k.color(colors) else colors.success) { app.push(ProblemsScreen(app, k)) }
-            }, 2))
-            val list = p.optJSONArray("onus").map { it }
-            if (list.isNotEmpty()) {
-                add(group(list.take(8).map { problemRow(it) }))
-                if (list.size > 8) add(ui.button(tr("Show all %d", Problem.entries.sumOf { counts.optInt(it.key) })) { app.push(ProblemsScreen(app, null)) })
-            } else if (olts.isNotEmpty() && p.optJSONArray("olts").map { it }.isEmpty()) add(ui.empty(tr("No problems"), tr("Everything looks fine."), R.drawable.ic_check_circle, colors.success))
-        }
-
+    private fun oltsPart(olts: List<Olt>) {
         heading("OLT")
         if (olts.isEmpty()) add(ui.empty(tr("No OLTs"), tr("No OLTs are assigned to your areas."), R.drawable.ic_olt))
         olts.sortedBy { isUp(it.status) }.take(6).forEach { add(oltCard(it), 10) }
         if (olts.size > 6) add(ui.button(tr("Show all %d", olts.size)) { app.select(Tab.OLTS) })
+    }
+
+    private fun problemsPart() {
+        heading(tr("Problems now"))
+        val p = problems.value ?: return add(problems.placeholder())
+        if (problems.error != null) add(ui.note(tr("This list may be old: %s", problems.error), colors.warning))
+        val silent = p.optJSONArray("olts").map { it }
+        silent.forEach { o -> add(ui.note(tr("%s does not answer. Its ONUs are not known.", o.optString("name")), colors.danger, R.drawable.ic_olt)) }
+        val counts = p.optJSONObject("counts") ?: JSONObject()
+        if (role == Roles.LEAD_TECHNICIAN) add(ui.grid(Problem.entries.map { k ->
+            val n = counts.optInt(k.key)
+            tile(k.icon, "$n", k.label, if (n > 0) k.color(colors) else colors.success) { app.push(ProblemsScreen(app, k)) }
+        }, 2))
+        val list = p.optJSONArray("onus").map { it }
+        val shown = if (role == Roles.LEAD_TECHNICIAN) 8 else 4
+        if (list.isNotEmpty()) {
+            add(group(list.take(shown).map { problemRow(it) }))
+            if (list.size > shown) add(ui.button(tr("Show all %d", Problem.entries.sumOf { counts.optInt(it.key) })) { app.push(ProblemsScreen(app, null)) })
+        } else if (silent.isEmpty()) add(ui.empty(tr("No problems"), tr("Everything looks fine."), R.drawable.ic_check_circle, colors.success))
+    }
+
+    private fun clientsPart() {
+        val all = clients.value?.optJSONArray("customers")?.map { it } ?: return add(clients.placeholder())
+        fun n(vararg states: String) = all.count { it.deviceState in states }
+        val down = n("los", "offline", "power")
+        heading(tr("Clients"))
+        add(ui.grid(listOf(
+            tile(R.drawable.ic_users, "${all.size}", tr("In your areas"), colors.primary) { app.select(Tab.CLIENTS) },
+            tile(R.drawable.ic_check_circle, "${n("online", "weak")}", tr("Online"), colors.success) { app.select(Tab.CLIENTS) },
+            tile(R.drawable.ic_wifi_off, "$down", tr("Not connected"), if (down > 0) colors.danger else colors.success) { app.push(ClientsScreen(app, ClientsScreen.Show.PROBLEM)) },
+            tile(R.drawable.ic_signal, "${n("weak")}", tr("Weak signal"), if (n("weak") > 0) colors.warning else colors.success) { app.push(ClientsScreen(app, ClientsScreen.Show.PROBLEM)) }), 2))
+        val bad = all.filter(::troubled)
+        if (bad.isEmpty()) return
+        heading(tr("Clients with a problem"))
+        add(group(bad.take(8).map { clientRow(it) }))
+        if (bad.size > 8) add(ui.button(tr("Show all %d", bad.size)) { app.push(ClientsScreen(app, ClientsScreen.Show.PROBLEM)) })
+    }
+
+    private fun billingPart() {
+        val all = clients.value?.optJSONArray("customers")?.map { it } ?: return add(clients.placeholder())
+        val late = all.filter { dueState(it) == Due.LATE }.sortedBy { it.optString("dueOn") }
+        val soon = all.filter { dueState(it) == Due.SOON }.sortedBy { it.optString("dueOn") }
+        fun open(s: ClientsScreen.Show) = app.push(ClientsScreen(app, s))
+        add(ui.surface(ui.column(ui.text(tr("Total per month"), 13f, colors.muted), ui.text(money(monthly(all), clients.value?.str("currency")), 28f, bold = true),
+            ui.text(tr("%d clients, %d active", all.size, all.count { it.optString("serviceStatus") == "active" }), 14f, colors.muted), gap = 4), 18).apply { setOnClickListener { app.select(Tab.CLIENTS) } })
+        val noPlan = all.count { it.isNull("plan") }
+        val stopped = all.count { it.optString("serviceStatus") == "suspended" }
+        add(ui.grid(listOf(
+            tile(R.drawable.ic_alert, "${late.size}", tr("Overdue"), if (late.isEmpty()) colors.success else colors.danger) { open(ClientsScreen.Show.LATE) },
+            tile(R.drawable.ic_calendar, "${soon.size}", tr("Due in 7 days"), if (soon.isEmpty()) colors.success else colors.warning) { open(ClientsScreen.Show.SOON) },
+            tile(R.drawable.ic_tag, "$noPlan", tr("Without a plan"), if (noPlan == 0) colors.success else colors.warning) { open(ClientsScreen.Show.NO_PLAN) },
+            tile(R.drawable.ic_lock, "$stopped", tr("Suspended"), colors.muted) { open(ClientsScreen.Show.SUSPENDED) }), 2))
+        fun list(title: String, rows: List<JSONObject>, s: ClientsScreen.Show) {
+            if (rows.isEmpty()) return
+            heading(title)
+            add(group(rows.take(6).map { clientRow(it, due = true) }))
+            if (rows.size > 6) add(ui.button(tr("Show all %d", rows.size)) { open(s) })
+        }
+        list(tr("Overdue"), late, ClientsScreen.Show.LATE)
+        list(tr("Due in 7 days"), soon, ClientsScreen.Show.SOON)
     }
 
     private fun tile(icon: Int, value: String, label: String, color: Int, onClick: () -> Unit): View =
@@ -135,6 +190,16 @@ class HomeScreen(app: MainActivity) : PageScreen(app, "NMS") {
             foreground = ui.ripple(null, 18)
             setOnClickListener { onClick() }
         }
+}
+
+/** How many devices are connected, above a list of OLTs or routers. */
+fun Screen.connectedSummary(up: Int, all: Int, vararg more: Pair<String, String>): View {
+    val ui = app.ui
+    val c = ui.colors
+    val ring = Ring(ui, listOf(up to c.success, all - up to c.danger), "$up/$all", tr("connected"))
+    fun line(color: Int, label: String, n: Int) = ui.row(ui.dot(color), ui.text(label, 14f, c.muted), ui.text("$n", 17f, bold = true), grow = setOf(1), gap = 8)
+    return ui.surface(ui.row(FrameLayout(app).apply { addView(ring, FrameLayout.LayoutParams(ui.dp(104), ui.dp(104))) },
+        ui.column(*(listOf(line(c.success, tr("Connected"), up), line(if (all > up) c.danger else c.muted, tr("Not connected"), all - up)) + more.map { ui.row(ui.text(it.first, 13f, c.muted), ui.text(it.second, 13f, bold = true), grow = setOf(0), gap = 8) }).toTypedArray(), gap = 7), grow = setOf(1), gap = 20), 16)
 }
 
 /** Name, state and how many ONUs are online, as a card. */
@@ -150,18 +215,47 @@ fun Screen.oltCard(o: Olt): View {
 
 fun Screen.alertRow(a: Alert): Row {
     val colors = app.ui.colors
-    val icon = when (a.category) { "PPPOE_DISCONNECT" -> R.drawable.ic_user_x; "ONU_OFFLINE" -> R.drawable.ic_onu; "ROUTER_DISCONNECT" -> R.drawable.ic_router; else -> R.drawable.ic_olt }
+    val icon = when (a.category) { "PPPOE_DISCONNECT" -> R.drawable.ic_user_x; "ONU_OFFLINE" -> R.drawable.ic_onu; "ONU_WEAK_SIGNAL" -> R.drawable.ic_signal; "ROUTER_DISCONNECT" -> R.drawable.ic_router; else -> R.drawable.ic_olt }
     return Row(listOfNotNull(categoryLabel(a.category), a.device).joinToString(" · "), a.message + "\n" + Format.ago(a.at) + if (a.resolved) " · " + tr("Resolved") else "",
-        tone = if (a.resolved) colors.success else colors.danger, icon = icon, strong = !a.read) {
+        tone = if (a.resolved) colors.success else if (a.category == "ONU_WEAK_SIGNAL") colors.warning else colors.danger, icon = icon, strong = !a.read) {
         app.live?.markRead(a)
-        val olt = app.live?.olts?.find { it.id == a.deviceId }.takeIf { a.deviceType == "olt" }
-        val router = app.live?.routers?.find { it.id == a.deviceId }.takeIf { a.deviceType == "router" }
-        if (olt != null) app.push(OltScreen(app, olt.id, olt.name)) else if (router != null) app.push(RouterScreen(app, router.id, router.name))
+        app.push(AlertScreen(app, a))
+    }
+}
+
+/** One alert, and what can be done about it. */
+class AlertScreen(app: MainActivity, private val first: Alert) : PageScreen(app, categoryLabel(first.category)) {
+    private val a get() = live.alerts.find { it.id == first.id } ?: first
+    private val client = Data { a.customerId?.let { api("GET", "/api/customers/$it").getJSONObject("customer") } }
+    override fun refresh() { if (a.customerId != null) client.load() }
+    override fun state() = listOf(a, client.state)
+
+    override fun build() {
+        val c = client.value
+        val color = if (a.resolved) colors.success else if (a.category == "ONU_WEAK_SIGNAL") colors.warning else colors.danger
+        add(ui.card(ui.row(ui.text(a.device ?: categoryLabel(a.category), 17f, bold = true), ui.pill(if (a.resolved) tr("Resolved") else tr("Active"), color), grow = setOf(0), gap = 10), ui.text(a.message, 15f), ui.text(Format.time(a.at), 13f, colors.muted)))
+        jobAction(app)?.let { job ->
+            add(ui.button(job.label, Style.PRIMARY, R.drawable.ic_list) {
+                val id = a.customerId ?: return@button job.onClick(it)
+                jobForm(app, json("customerId" to id, "customer" to (c?.str("name") ?: a.device), "title" to categoryLabel(a.category), "description" to a.message, "priority" to if (c?.deviceState == "los") "urgent" else "normal"))
+            })
+        }
+        val olt = live.olts?.find { a.deviceType == "olt" && (it.id == a.deviceId || a.deviceId?.startsWith(it.id + ":") == true) }
+        val onu = olt?.let { a.deviceId?.removePrefix(it.id)?.removePrefix(":") }.orEmpty()
+        val router = live.routers?.find { it.id == a.deviceId }.takeIf { a.deviceType == "router" }
+        val rows = listOfNotNull(
+            a.customerId?.let { id -> if (c != null) clientRow(c) else Row(tr("Client"), icon = R.drawable.ic_user) { app.push(ClientScreen(app, id, tr("Client"))) } },
+            olt?.takeIf { onu.isNotEmpty() }?.let { o -> Row(tr("Open the ONU"), icon = R.drawable.ic_onu) { app.push(OnuScreen(app, o.id, onu, "ONU")) } },
+            olt?.let { o -> Row(o.name, "OLT", statusLabel(o.status), colors.status(o.status), icon = R.drawable.ic_olt, pill = true) { app.push(OltScreen(app, o.id, o.name)) } },
+            router?.takeIf { Roles.canSeeRouters(role) }?.let { r -> Row(r.name, "Router", statusLabel(r.status), colors.status(r.status), icon = R.drawable.ic_router, pill = true) { app.push(RouterScreen(app, r.id, r.name)) } })
+        if (rows.isNotEmpty()) add(group(rows))
+        if (a.deviceType == "olt" && onu.isNotEmpty() && a.customerId == null) add(ui.note(tr("This device has no client yet. Add one on the Clients page, then a job can be about that client."), colors.muted))
     }
 }
 
 class AlertsScreen(app: MainActivity) : ListScreen(app, tr("Alerts")) {
     private var activeOnly = false
+    private var kind: String? = null
     private val chips by lazy { FrameLayout(app) }
 
     override fun refresh() { live.send("get-notifications") }
@@ -171,10 +265,11 @@ class AlertsScreen(app: MainActivity) : ListScreen(app, tr("Alerts")) {
     override fun header(): View = ui.column(chips).also { drawChips() }
     private fun drawChips() {
         chips.removeAllViews()
-        chips.addView(ui.chips(listOf(ui.chip(tr("All"), !activeOnly) { activeOnly = false; drawChips(); update() }, ui.chip(tr("Active"), activeOnly) { activeOnly = true; drawChips(); update() })))
+        chips.addView(ui.chips(listOf(ui.chip(tr("All"), !activeOnly) { activeOnly = false; drawChips(); update() }, ui.chip(tr("Active"), activeOnly) { activeOnly = true; drawChips(); update() })
+            + listOf("ONU_WEAK_SIGNAL", "ONU_OFFLINE", "OLT_DISCONNECT", "ROUTER_DISCONNECT").map { k -> ui.chip(categoryLabel(k), kind == k) { kind = if (kind == k) null else k; drawChips(); update() } }))
     }
 
-    private fun shown() = live.alerts.filter { !activeOnly || !it.resolved }
+    private fun shown() = live.alerts.filter { (!activeOnly || !it.resolved) && (kind == null || it.category == kind) }
     override fun statusKey() = shown().isEmpty()
     override fun placeholder() = if (shown().isEmpty()) ui.empty(tr("No alerts"), tr("Everything looks fine."), R.drawable.ic_check_circle) else null
     override fun rows() = shown().map { alertRow(it) }
@@ -184,16 +279,18 @@ class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {
     override fun state() = session
 
     override fun build() {
-        val areas = if (role == Roles.SUPER_ADMIN) tr("All areas") else session.areas.joinToString().ifEmpty { tr("No areas") }
+        val areas = if (superAdmin) tr("All areas") else session.areas.joinToString().ifEmpty { tr("No areas") }
         add(ui.surface(ui.row(ui.badge(R.drawable.ic_user, colors.primary, 52), ui.column(ui.text(session.username, 18f, bold = true), ui.text(Roles.label(role), 14f, colors.muted), ui.text(areas, 13f, colors.muted), gap = 2), grow = setOf(1), gap = 14)))
         val work = listOfNotNull(
-            Row(tr("Jobs"), tr("Beta: new, may still change"), icon = R.drawable.ic_list) { app.push(WorkJobsScreen(app)) }.takeIf { Roles.canSeeJobs(role) },
-            Row(tr("Service plans"), tr("Plans, prices and which ONU has which"), icon = R.drawable.ic_tag) { app.push(PlansScreen(app)) }.takeIf { Roles.canManagePlans(role) })
+            Row(tr("Clients"), tr("People, plans, payments and their devices"), icon = R.drawable.ic_users) { app.push(ClientsScreen(app)) }.takeIf { Roles.canSeeClients(role) && Tab.CLIENTS !in Roles.tabs(role) },
+            Row(tr("Jobs"), tr("Beta: new, may still change"), icon = R.drawable.ic_list) { app.push(WorkJobsScreen(app)) }.takeIf { Roles.canSeeJobs(role) && Tab.JOBS !in Roles.tabs(role) },
+            Row(tr("Service plans"), tr("Speed and price per month"), icon = R.drawable.ic_tag) { app.push(PlansScreen(app)) }.takeIf { Roles.canManagePlans(role) && Tab.PLANS !in Roles.tabs(role) },
+            Row(tr("Topology"), tr("Areas, ODPs and cables of all OLTs"), icon = R.drawable.ic_topology) { app.push(TopologyScreen(app, null)) }.takeIf { Roles.canEditTopology(role) })
         if (work.isNotEmpty()) {
             heading(tr("Work"))
             add(group(work))
         }
-        if (admin) {
+        if (superAdmin) {
             heading(tr("Administration"))
             add(group(listOf(
                 Row(tr("Users"), icon = R.drawable.ic_users) { app.push(UsersScreen(app)) },
@@ -228,6 +325,7 @@ class SettingsScreen(app: MainActivity) : PageScreen(app, tr("Settings")) {
         add(choice(R.drawable.ic_sun, tr("Theme"), "theme", Settings.theme(app), listOf(Option(Settings.SYSTEM, tr("Same as the phone")), Option("light", tr("Light")), Option("dark", tr("Dark")))))
         add(choice(R.drawable.ic_language, tr("Language"), "language", Settings.language(app), listOf(Option(Settings.SYSTEM, tr("Same as the phone")), Option("en", "English"), Option("id", "Bahasa Indonesia"))))
 
+        if (!AlertService.useful(role)) return
         heading(tr("Notifications"))
         val on = Settings.notifications(app)
         val toggle = Switch(app).apply {

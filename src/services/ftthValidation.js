@@ -155,14 +155,26 @@ function parseOdp(body, { partial = false } = {}) {
     ]);
 }
 
-function parseCustomer(body, { partial = false } = {}) {
+function phone(b, key, label) {
+    const p = text(b, key, label, { max: 32 });
+    if (p != null && !PHONE_RE.test(p)) throw new Invalid(key, 'Phone may contain digits, spaces, ( ) and -, optionally starting with +.');
+    return p;
+}
+
+// Who changes these has to manage billing (routes/ftthAssets.js).
+const BILLING_FIELDS = ['servicePlanId', 'dueOn', 'lastPaidOn', 'billingNotes'];
+
+function parseCustomer(body, { partial = false, codeRequired = false } = {}) {
     const r = run(body, partial, [
-        f('customerCode', (b) => ({ customer_code: text(b, 'customerCode', 'Customer code', { required: true, max: 64 }) })),
+        // Left out for a new client: the next free code is used.
+        f('customerCode', (b) => ({ customer_code: text(b, 'customerCode', 'Customer code', { required: codeRequired || partial, max: 64 }) })),
         f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
-        f('phone', (b) => {
-            const p = text(b, 'phone', 'Phone', { max: 32 });
-            if (p != null && !PHONE_RE.test(p)) throw new Invalid('phone', 'Phone may contain digits, spaces, ( ) and -, optionally starting with +.');
-            return { phone: p };
+        f('phone', (b) => ({ phone: phone(b, 'phone', 'Phone') })),
+        f('phone2', (b) => ({ phone2: phone(b, 'phone2', 'Second phone') })),
+        f('email', (b) => {
+            const v = text(b, 'email', 'Email', { max: 254 });
+            if (v != null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Invalid('email', 'Enter a complete email address.');
+            return { email: v };
         }),
         f('address', (b) => ({ address: text(b, 'address', 'Address', { max: 500 }) })),
         COORDS,
@@ -177,6 +189,10 @@ function parseCustomer(body, { partial = false } = {}) {
         f('installationStatus', (b) => ({ installation_status: oneOf(b, 'installationStatus', 'Installation status', INSTALLATION_STATUSES, { fallback: partial ? undefined : 'survey' }) })),
         f('serviceStatus', (b) => ({ service_status: oneOf(b, 'serviceStatus', 'Service status', SERVICE_STATUSES, { fallback: partial ? undefined : 'not_started' }) })),
         f('installedOn', (b) => ({ installed_on: date(b, 'installedOn', 'Installation date') })),
+        f('servicePlanId', (b) => ({ service_plan_id: int(b, 'servicePlanId', 'Service plan', { min: 1, max: 2147483647 }) })),
+        f('dueOn', (b) => ({ due_on: date(b, 'dueOn', 'Due date') })),
+        f('lastPaidOn', (b) => ({ last_paid_on: date(b, 'lastPaidOn', 'Last payment') })),
+        f('billingNotes', (b) => ({ billing_notes: text(b, 'billingNotes', 'Billing notes', { max: 2000 }) })),
         f('technicianNotes', (b) => ({ technician_notes: text(b, 'technicianNotes', 'Technician notes', { max: 4000 }) })),
     ]);
     if (!r.ok) return r;
@@ -203,6 +219,6 @@ function parseNearest(query) {
 }
 
 module.exports = {
-    OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE,
+    OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE, BILLING_FIELDS,
     parseOtb, parseOdc, parseOdp, parseCustomer, parseNearest,
 };

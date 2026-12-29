@@ -112,3 +112,12 @@ input[type="checkbox"], input[type="radio"] {
     .toolbar .search-input { flex-basis: 100%; max-width: none; }
     .toolbar select.input-field { flex: 1 1 140px; }
 }
+
+/* Location picker (components/locationPicker.js) */
+.location-picker { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.lp-row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.lp-row > .input-field { flex: 1 1 120px; min-width: 0; }
+.lp-map { border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg-subtle); cursor: crosshair; isolation: isolate; }
+.lp-pin { width: 24px; height: 24px; margin: 2px 1px; border-radius: 50% 50% 50% 0; background: var(--color-danger); border: 3px solid #fff; transform: rotate(-45deg); box-shadow: 0 2px 6px rgb(0 0 0 / 45%); cursor: grab; }
+.ftth-me { width: 18px; height: 18px; border-radius: 50%; background: #1a73e8; border: 3px solid #fff; box-shadow: 0 1px 5px rgb(0 0 0 / 50%); box-sizing: border-box; }
+.ftth-me-ring { fill: #1a73e8; fill-opacity: 0.12; stroke: #1a73e8; stroke-opacity: 0.35; stroke-width: 1; }

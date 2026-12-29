@@ -166,7 +166,7 @@ password is changed or when the user is deleted. An app connection with
   plaintext.
 - Session auth + login rate limiting (`authMiddleware.js`,
   `loginThrottle.js`).
-- Area-based access control restricts non-admin roles to devices in their
+- Area-based access control restricts all roles except SA(HAL) to devices in their
   assigned areas (`authorizeCommand()` in `wsController.js`).
 - Every admin-performed sensitive action is audit-logged with secrets
   redacted before the log entry is written.

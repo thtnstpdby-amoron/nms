@@ -16,9 +16,8 @@
 // existing /api/topology routes (one ODP table, one permission check, the
 // TOPOLOGY activity log).
 //
-// Permissions: the same rules as Topology. Reading needs access to the OLT's
-// area; writing also needs a topology-editor role (admin, SA(HAL),
-// lead-technician). No new role or login. Nothing here sends anything to an
+// Permissions (utils/roles.js): reading needs the area of the OLT; changing the
+// network SA(HAL) or lead-technician; changing clients also admin. No new role or login. Nothing here sends anything to an
 // OLT: ONU names and serials are read from the poll state in memory.
 'use strict';
 
@@ -28,6 +27,7 @@ const ftthSchema = require('../../services/ftthSchema.js');
 const svc = require('../../services/ftthAssetService.js');
 const V = require('../../services/ftthValidation.js');
 const { describeFtthError } = require('../ftthConflicts.js');
+const { canEditCustomers, canManageBilling, canSeeCustomers } = require('../../utils/roles.js');
 const { buildLiveSnapshot } = require('../../services/ftthLiveStatus.js');
 // Activity rows are committed together with the change; afterwards they are
 // pushed to open browser sessions like logActivity() does.
@@ -55,6 +55,15 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
     function requireEditor(req, res, next) {
         if (canEditTopology(req.session)) return next();
         res.status(403).json({ error: 'You do not have permission to edit the FTTH network.' });
+    }
+
+    // Clients are edited by administrators too; plan and payment only by them and SA(HAL).
+    function requireCustomerEditor(req, res, next) {
+        const { role } = req.session;
+        if (!canEditCustomers(role)) return res.status(403).json({ error: 'You do not have permission to change client data.' });
+        const locked = canManageBilling(role) ? null : V.BILLING_FIELDS.find(k => req.body?.[k] !== undefined);
+        if (locked) return res.status(403).json({ error: 'Only administrators change the plan and the payment data.', details: { field: locked } });
+        next();
     }
 
     function loadOlt(oltId, req, res) {
@@ -112,6 +121,14 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
             console.error(err);
             res.status(500).json({ error: `Failed to save the ${kind === 'otb' ? 'OTB' : kind === 'odc' ? 'ODC' : 'customer'}. Nothing was saved.` });
         }
+    }
+
+    // Notes about payment only for who manages it; viewers get no contact data.
+    function shown(session, c) {
+        const out = { ...c };
+        if (!canManageBilling(session.role)) delete out.billingNotes;
+        if (!canSeeCustomers(session.role)) for (const k of ['phone', 'phone2', 'email', 'address', 'servicePlanId', 'dueOn', 'lastPaidOn']) delete out[k];
+        return out;
     }
 
     const bad = (res, r) => res.status(400).json({ error: r.error, code: 'INVALID', details: { field: r.field } });
@@ -203,7 +220,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         try { res.json({ customers: await svc.listCustomers(req.params.oltId) }); } catch (err) { next(err); }
     });
 
-    router.post('/olts/:oltId/customers', requireEditor, async (req, res) => {
+    router.post('/olts/:oltId/customers', requireCustomerEditor, async (req, res) => {
         const olt = loadOlt(req.params.oltId, req, res);
         if (!olt) return;
         const v = V.parseCustomer(req.body);
@@ -212,26 +229,26 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
             kind: 'customer', op: 'create', action: 'CREATE_CUSTOMER', status: 201,
             ctx: { oltId: olt.id, customerCode: v.value.customer_code, odpId: v.value.odp_id, port: v.value.odp_port, onuIndex: v.value.onu_index },
             run: () => svc.createCustomer(olt.id, v.value, { oltExists, session: req.session, serialFor }),
-            out: (customer) => ({ customer }),
+            out: (customer) => ({ customer: shown(req.session, customer) }),
         });
     });
 
     router.get('/customers/:id', byId(svc.getCustomerRow, 'Customer'), async (req, res, next) => {
-        try { res.json({ customer: await svc.getCustomer(req.asset.id) }); } catch (err) { next(err); }
+        try { res.json({ customer: shown(req.session, await svc.getCustomer(req.asset.id)) }); } catch (err) { next(err); }
     });
 
-    router.patch('/customers/:id', requireEditor, byId(svc.getCustomerRow, 'Customer'), async (req, res) => {
+    router.patch('/customers/:id', requireCustomerEditor, byId(svc.getCustomerRow, 'Customer'), async (req, res) => {
         const v = V.parseCustomer(req.body, { partial: true });
         if (!v.ok) return bad(res, v);
         await write(req, res, {
             kind: 'customer', op: 'update', action: 'EDIT_CUSTOMER', targetId: req.asset.id,
             ctx: { oltId: req.asset.olt_id, customerCode: v.value.customer_code ?? req.asset.customer_code },
             run: () => svc.updateCustomer(req.asset.id, v.value, { oltExists, session: req.session, serialFor }),
-            out: (customer) => ({ customer }),
+            out: (customer) => ({ customer: shown(req.session, customer) }),
         });
     });
 
-    router.delete('/customers/:id', requireEditor, byId(svc.getCustomerRow, 'Customer'), async (req, res) => {
+    router.delete('/customers/:id', requireCustomerEditor, byId(svc.getCustomerRow, 'Customer'), async (req, res) => {
         await write(req, res, {
             kind: 'customer', op: 'delete', action: 'DELETE_CUSTOMER', targetId: req.asset.id, status: 204, ctx: { oltId: req.asset.olt_id },
             run: () => svc.deleteCustomer(req.asset.id, { oltExists, session: req.session }),

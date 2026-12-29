@@ -49,6 +49,18 @@ function onuHealth(rawStatus, rxPowerDbm, fresh) {
     return 'unknown';
 }
 
+// One word for the device of a client, the problems by their cause.
+//   online | weak | los | offline | power | unknown
+function deviceState(o, fresh) {
+    if (!fresh) return 'unknown';
+    const s = String(o.status).toLowerCase();
+    if (s === 'los') return 'los';
+    if (s === 'dying_gasp') return 'power';
+    if (o.health === 'down') return 'offline';
+    if (s === 'online') return o.health === 'warning' ? 'weak' : 'online';
+    return 'unknown';
+}
+
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 // The live payload for one OLT. Only the fields the map needs: never the
@@ -87,4 +99,4 @@ function buildLiveSnapshot(conn, now = Date.now()) {
     };
 }
 
-module.exports = { STALE_AFTER_MS, RX_WEAK_DBM, linkState, onuHealth, buildLiveSnapshot };
+module.exports = { STALE_AFTER_MS, RX_WEAK_DBM, linkState, onuHealth, deviceState, buildLiveSnapshot };

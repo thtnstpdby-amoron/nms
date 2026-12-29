@@ -109,7 +109,7 @@ export function searchAssets(assets, query, limit = 50) {
     for (const o of assets.otbs) if ([o.code, o.name].some(v => norm(v).includes(q))) hits.push({ kind: 'otb', id: o.id, item: o });
     for (const o of assets.odcs) if ([o.code, o.name].some(v => norm(v).includes(q))) hits.push({ kind: 'odc', id: o.id, item: o });
     for (const c of assets.customers) {
-        if ([c.customerCode, c.name, c.onuIndex, c.servicePackage, c.odpName].some(v => norm(v).includes(q))) hits.push({ kind: 'customer', id: c.id, item: c });
+        if ([c.customerCode, c.name, c.onuIndex, c.odpName].some(v => norm(v).includes(q))) hits.push({ kind: 'customer', id: c.id, item: c });
     }
     return hits.slice(0, limit);
 }
@@ -143,7 +143,7 @@ export const ODC_FIELDS = { code: 'text', name: 'text', otbId: 'number', address
 export const ODP_FIELDS = { name: 'text', description: 'text', latitude: 'number', longitude: 'number', splitterPorts: 'number', odcId: 'number' };
 export const CUSTOMER_FIELDS = {
     customerCode: 'text', name: 'text', phone: 'text', address: 'text', latitude: 'number', longitude: 'number',
-    servicePackage: 'text', odpId: 'number', odpPort: 'number', onuIndex: 'text',
+    odpId: 'number', odpPort: 'number', onuIndex: 'text',
     installationStatus: 'text', serviceStatus: 'text', installedOn: 'text', technicianNotes: 'text'
 };
 

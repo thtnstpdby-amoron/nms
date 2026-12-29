@@ -2,7 +2,7 @@ import { store } from '../core/store.js';
 import { icon, pageHeader } from '../utils/ui.js';
 import { confirmDialog, esc } from '../utils/ui.js';
 import { openFormWindow } from '../components/windows.js';
-import { SUPER_ADMIN_ROLE, ROLE_LABELS, isSuperAdmin, hasAdminPrivileges } from '../utils/roles.js';
+import { SUPER_ADMIN_ROLE, ROLE_LABELS, ROLE_HINTS, isSuperAdmin } from '../utils/roles.js';
 
 function escapeHtml(value) {
     const element = document.createElement('div');
@@ -25,9 +25,8 @@ const ROLE_LABEL = ROLE_LABELS;
 
 export function renderUsersPage({ appView }) {
     const actor = store.currentUser;
-    const actorIsSuperAdmin = isSuperAdmin(actor);
 
-    if (!hasAdminPrivileges(actor)) {
+    if (!isSuperAdmin(actor)) {
         window.location.hash = '#/';
         return;
     }
@@ -36,7 +35,7 @@ export function renderUsersPage({ appView }) {
         <div class="page">
             ${pageHeader({
                 title: 'Users',
-                subtitle: 'Accounts, roles and the areas each user can see.',
+                subtitle: 'Accounts, roles and the areas each user can see. There can be several SA(HAL) users.',
                 backId: 'btn-back-dashboard',
                 backLabel: 'Back to overview',
                 actions: `<button id="btn-add-user" type="button" class="btn btn-primary">${icon('plus')}Add user</button>`
@@ -74,7 +73,6 @@ export function renderUsersPage({ appView }) {
                 <td class="text-small text-muted">${user.created_at ? new Date(user.created_at).toLocaleString() : '-'}</td>
                 <td class="table-actions">
                     <button class="btn btn-muted btn-edit-user">Edit</button>
-                    ${actorIsSuperAdmin && user.role === 'admin' ? '<button class="btn btn-muted btn-promote-user">Promote to SA(HAL)</button>' : ''}
                     <button class="btn btn-danger btn-delete-user">Delete</button>
                 </td>
             </tr>
@@ -105,20 +103,7 @@ export function renderUsersPage({ appView }) {
             }
         }
 
-        const roleOptions = actorIsSuperAdmin
-            ? [
-                { value: 'viewer', label: 'Viewer' },
-                { value: 'technician', label: 'Technician (OLT view-only)' },
-                { value: 'lead-technician', label: 'Lead Technician (OLT view-only + topology edit)' },
-                { value: 'billing', label: 'Billing (service plans and prices)' },
-                { value: 'admin', label: 'Administrator' },
-            ]
-            : [
-                { value: 'viewer', label: 'Viewer' },
-                { value: 'technician', label: 'Technician (OLT view-only)' },
-                { value: 'lead-technician', label: 'Lead Technician (OLT view-only + topology edit)' },
-                { value: 'billing', label: 'Billing (service plans and prices)' },
-            ];
+        const roleOptions = ['technician', 'lead-technician', 'admin', 'viewer', SUPER_ADMIN_ROLE].map(value => ({ value, label: ROLE_HINTS[value] }));
 
         const fields = [
             { id: 'user-name', label: 'Username', value: user?.username || '' },
@@ -128,7 +113,7 @@ export function renderUsersPage({ appView }) {
             fields.push({
                 id: 'user-role', label: 'Role', type: 'select',
                 options: roleOptions,
-                value: user?.role || 'viewer'
+                value: user?.role || 'technician'
             });
         }
 
@@ -136,7 +121,7 @@ export function renderUsersPage({ appView }) {
 
         if (!isEditingSelf) {
             fields.push({
-                id: 'user-areas', label: 'Assigned Areas', type: 'checkbox-group',
+                id: 'user-areas', label: 'Assigned Areas (SA(HAL) always sees every area)', type: 'checkbox-group',
                 options: areaOptions.map(a => ({ value: a, label: a })),
                 value: user?.areas || [],
             });
@@ -173,24 +158,6 @@ export function renderUsersPage({ appView }) {
         const user = users.find((entry) => entry.id === Number(row.dataset.userId));
         if (!user) return;
         if (event.target.closest('.btn-edit-user')) openUserForm(user);
-        if (event.target.closest('.btn-promote-user')) {
-            const confirmed = await confirmDialog({
-                title: `Promote ${user.username} to SA(HAL)?`,
-                message: 'They become the new SA(HAL) and your own account is demoted to Administrator.',
-                impacts: ['This cannot be undone from your account.'],
-                tone: 'danger',
-                confirmLabel: 'Promote',
-                typeToConfirm: user.username
-            });
-            if (!confirmed) return;
-            try {
-                await request(`/api/users/${user.id}/promote-super-admin`, { method: 'POST' });
-
-                window.location.reload();
-            } catch (error) {
-                showError(error.message);
-            }
-        }
         if (event.target.closest('.btn-delete-user') && await confirmDialog({ title: 'Delete user?', message: `<strong>${esc(user.username)}</strong> can no longer sign in.`, tone: 'danger', confirmLabel: 'Delete user' })) {
             try {
                 await request(`/api/users/${user.id}`, { method: 'DELETE' });

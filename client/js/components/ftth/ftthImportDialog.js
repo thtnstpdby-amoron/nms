@@ -28,8 +28,9 @@ function problemTable(items, total, what) {
 }
 
 // onImported(kind, count) runs after a successful import.
-export function openImportDialog({ oltId, oltName, onImported }) {
-    let kind = 'otb';
+export function openImportDialog({ oltId, oltName, onImported, kinds = IMPORT_KINDS.map(k => k.kind) }) {
+    const offered = IMPORT_KINDS.filter(k => kinds.includes(k.kind));
+    let kind = kinds[0];
     let file = null;
     let preview = null;
     let busy = false;
@@ -58,7 +59,7 @@ export function openImportDialog({ oltId, oltName, onImported }) {
         stepEl.innerHTML = `
             ${problem}
             <label class="ftth-import-field"><span>What does the file contain?</span>
-                <select class="input-field" data-role="kind">${IMPORT_KINDS.map((k, i) => `<option value="${k.kind}"${k.kind === kind ? ' selected' : ''}>${i + 1}. ${k.many[0].toUpperCase()}${k.many.slice(1)}</option>`).join('')}</select>
+                <select class="input-field" data-role="kind">${offered.map((k, i) => `<option value="${k.kind}"${k.kind === kind ? ' selected' : ''}>${offered.length > 1 ? `${i + 1}. ` : ''}${k.many[0].toUpperCase()}${k.many.slice(1)}</option>`).join('')}</select>
             </label>
             <div class="ftth-import-help" data-role="help"></div>
             <label class="ftth-import-field"><span>CSV file (UTF-8, up to 5,000 rows)</span>

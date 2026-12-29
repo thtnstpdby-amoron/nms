@@ -25,6 +25,7 @@ const {
 } = require('./oltMacWriter.js');
 
 const removedOnus = require('./removedOnus.js');
+const weakSignal = require('./weakSignalMonitor.js');
 const oltStore = require('./oltStore.js');
 const { createReconnector } = require('../utils/reconnector.js');
 
@@ -494,6 +495,7 @@ module.exports = function (activeOltConnections, broadcastOltState) {
             const onus = removedOnus.filter(olt.id, polled);
 
             await trackOnuStatus(olt, conn.onus, onus);
+            await weakSignal.check(olt, onus);
 
             conn.onus = onus;
 

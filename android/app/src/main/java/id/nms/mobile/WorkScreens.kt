@@ -1,13 +1,17 @@
 package id.nms.mobile
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.NumberFormat
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
-import java.util.Currency
-import java.util.Locale
 
 // ---- problems
 
@@ -15,15 +19,17 @@ import java.util.Locale
 enum class Problem(val key: String, val icon: Int) {
     LOS("los", R.drawable.ic_alert_circle), WEAK("weak", R.drawable.ic_signal), OFFLINE("offline", R.drawable.ic_wifi_off), POWER("power", R.drawable.ic_zap);
 
-    val label get() = when (this) { LOS -> tr("No light (LOS)"); WEAK -> tr("Weak signal"); OFFLINE -> tr("Offline"); POWER -> tr("Power off") }
-    fun color(c: Colors) = when (this) { LOS, OFFLINE -> c.danger; WEAK -> c.warning; POWER -> c.muted }
+    val label get() = deviceLabel(key)
+    fun color(c: Colors) = c.device(key)
 }
 
 fun Screen.problemRow(o: JSONObject): Row {
     val kind = Problem.entries.first { it.key == o.optString("kind") }
     val rx = o.num("rxPowerDbm").takeIf { kind == Problem.WEAK }?.let { Format.number(it, "dBm") }
-    return Row(o.optString("name"), listOfNotNull(o.str("oltName"), o.str("pon")?.let { "PON $it" }, o.str("odp"), o.str("since")?.let(Format::ago)).joinToString(" · "),
-        rx ?: kind.label, kind.color(app.ui.colors), icon = kind.icon, pill = true) { app.push(OnuScreen(app, o.optString("oltId"), o.optString("index"), o.optString("name"))) }
+    val client = o.num("customerId")?.toLong()
+    val name = o.str("customer") ?: o.optString("name")
+    return Row(name, listOfNotNull(o.str("odp")?.let(::odpLabel), o.str("oltName"), o.str("pon")?.let { "PON $it" }, o.str("since")?.let(Format::ago), tr("no client").takeIf { client == null }).joinToString(" · "),
+        rx ?: kind.label, kind.color(app.ui.colors), icon = kind.icon, pill = true) { app.push(if (client != null) ClientScreen(app, client, name) else OnuScreen(app, o.optString("oltId"), o.optString("index"), name)) }
 }
 
 class ProblemsScreen(app: MainActivity, private var kind: Problem?) : ListScreen(app, tr("Problems")) {
@@ -43,257 +49,234 @@ class ProblemsScreen(app: MainActivity, private var kind: Problem?) : ListScreen
     override fun rows() = problems.value?.optJSONArray("onus").map { it }.filter { kind == null || it.optString("kind") == kind!!.key }.map { problemRow(it) }
 }
 
-// ---- service plans
-
-fun money(amount: Double, currency: String?): String = NumberFormat.getCurrencyInstance(if (currency == null || currency == "IDR") Locale("id", "ID") else Lang.locale).apply {
-    try { this.currency = Currency.getInstance(currency ?: "IDR") } catch (_: IllegalArgumentException) { /* not known on this phone */ }
-    val digits = if (amount % 1.0 == 0.0) 0 else 2
-    minimumFractionDigits = digits
-    maximumFractionDigits = digits
-}.format(amount).replace('\u00A0', ' ')
-
-fun planSpeed(p: JSONObject): String? {
-    fun n(key: String) = p.num(key)?.let { Format.number(it, "").trim() } ?: "–"
-    return if (p.num("downloadMbps") == null && p.num("uploadMbps") == null) null else "${n("downloadMbps")} / ${n("uploadMbps")} Mbps"
-}
-
-private fun planLine(p: JSONObject, currency: String?) = listOfNotNull(planSpeed(p), money(p.optDouble("price"), currency)).joinToString(" · ")
-
-/** Choose a plan for some ONUs. `onus`: OLT id and ONU index. */
-fun choosePlan(app: MainActivity, anchor: View, onus: List<Pair<String, String>>, now: Long?, done: () -> Unit) = app.background({ Api.call(app.session!!, "GET", "/api/billing/plans") }) { answer ->
-    val currency = answer.str("currency")
-    val plans = answer.optJSONArray("plans").map { it }.filter { it.optBoolean("active") }
-    if (plans.isEmpty()) return@background app.toast(tr("There are no service plans yet."))
-    fun save(id: Long?) = app.background({ Api.call(app.session!!, "POST", "/api/billing/assign", json("planId" to id, "onus" to JSONArray(onus.map { json("oltId" to it.first, "index" to it.second) }))) }) { app.toast(tr("Saved")); done() }
-    fun ask(id: Long?, name: String) = if (onus.size == 1) save(id) else app.confirm(name, tr("%d ONUs get this setting. A plan they already have is replaced.", onus.size), tr("Save")) { save(id) }
-    app.ui.menu(anchor, plans.map { p -> Item(p.optString("name"), R.drawable.ic_tag, selected = p.optLong("id") == now, sub = planLine(p, currency)) { ask(p.optLong("id"), p.optString("name")) } }
-        + Item(tr("No plan"), R.drawable.ic_trash) { ask(null, tr("No plan")) })
-}
-
-class PlansScreen(app: MainActivity) : PageScreen(app, tr("Service plans")) {
-    private val plans = Data { api("GET", "/api/billing/plans") }
-    private val onus = Data { api("GET", "/api/billing/onus").getJSONObject("summary") }
-    private val currency get() = plans.value?.str("currency")
-
-    override fun refresh() { plans.load(); onus.load() }
-    override fun state() = listOf(plans.state, onus.state)
-    override fun actions() = listOf(Action(R.drawable.ic_plus, tr("Add plan")) { edit(null) })
-
-    override fun build() {
-        val list = plans.value?.optJSONArray("plans")?.map { it } ?: return add(plans.placeholder())
-        onus.value?.let { s ->
-            add(ui.surface(ui.column(ui.text(tr("Total per month"), 13f, colors.muted), ui.text(money(s.optDouble("monthly"), currency), 26f, bold = true),
-                ui.text(tr("%d of %d ONUs have a plan", s.optInt("withPlan"), s.optInt("onus")), 14f, colors.muted), gap = 4), 18))
-        }
-        add(ui.button(tr("Set the plan of ONUs"), Style.PRIMARY, R.drawable.ic_check) { app.push(PlanOnusScreen(app)) })
-        heading(tr("Plans and prices"))
-        if (list.isEmpty()) return add(ui.empty(tr("No plans yet"), tr("Add your first plan with its speed and price per month."), R.drawable.ic_tag))
-        add(group(list.map { p ->
-            Row(p.optString("name"), listOfNotNull(planSpeed(p), tr("%d ONUs", p.optInt("onuCount")), if (p.optBoolean("active")) null else tr("Not offered")).joinToString(" · "),
-                money(p.optDouble("price"), currency), icon = R.drawable.ic_tag) { edit(p) }
-        }))
-    }
-
-    private fun edit(p: JSONObject?) {
-        val id = p?.optLong("id")
-        fun n(key: String) = p?.num(key)?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() } ?: ""
-        val inUse = p?.optInt("onuCount") ?: 0
-        app.push(object : FormScreen(app, p?.optString("name") ?: tr("Add plan"), listOf(
-            Field("name", tr("Name"), value = p?.str("name") ?: "", required = true, max = 64),
-            Field("price", tr("Price per month (%s)", currency ?: "IDR"), Kind.DECIMAL, n("price"), required = true, help = if (inUse > 0) tr("A new price applies to all %d ONUs with this plan.", inUse) else ""),
-            Field("downloadMbps", tr("Download in Mbps"), Kind.DECIMAL, n("downloadMbps")),
-            Field("uploadMbps", tr("Upload in Mbps"), Kind.DECIMAL, n("uploadMbps")),
-            Field("description", tr("Description"), Kind.LINES, p?.str("description") ?: "", max = 500),
-            Field("active", tr("Offered to new customers"), Kind.SWITCH, (p?.optBoolean("active") ?: true).toString())),
-            save = { v ->
-                val body = JSONObject(v).put("active", v["active"] == "true")
-                Api.call(app.session!!, if (id == null) "POST" else "PATCH", "/api/billing/plans" + if (id == null) "" else "/$id", body)
-            }) {
-            override fun actions() = if (id == null) emptyList() else listOf(Action(R.drawable.ic_trash, tr("Delete")) {
-                app.confirm(tr("Delete %s?", p.optString("name")), tr("This works only when no ONU has this plan."), tr("Delete"), danger = true) {
-                    app.background({ Api.call(app.session!!, "DELETE", "/api/billing/plans/$id") }) { app.back() }
-                }
-            })
-        })
-    }
-}
-
-/** All ONUs with their plan; choose many and give them one plan. */
-class PlanOnusScreen(app: MainActivity) : ListScreen(app, tr("Set the plan of ONUs")) {
-    private val data = Data { api("GET", "/api/billing/onus") }
-    private val chosen = HashSet<Pair<String, String>>()
-    private var query = ""
-    private var olt: Pair<String, String>? = null
-    private var without = false
-    private val chips by lazy { FrameLayout(app) }
-    private val save by lazy { ui.button("", Style.PRIMARY, R.drawable.ic_tag) { v -> choosePlan(app, v, chosen.toList(), null) { chosen.clear(); data.load() } } }
-
-    override fun refresh() = data.load()
-    override fun header(): View = ui.column(ui.search(tr("Name, serial, ODP, PPPoE…")) { query = it; update() }, chips, save, gap = 10).also { drawChips() }
-    override fun actions() = listOf(Action(R.drawable.ic_check_circle, tr("Choose all shown")) {
-        val shown = shown().map(::key)
-        if (chosen.containsAll(shown)) chosen.removeAll(shown.toSet()) else chosen += shown
-        update()
-    })
-
-    private fun key(o: JSONObject) = o.optString("oltId") to o.optString("index")
-    private fun all() = data.value?.optJSONArray("onus").map { it }
-    private fun shown() = all().filter { o ->
-        (olt == null || o.optString("oltId") == olt!!.first) && (!without || o.isNull("plan")) &&
-            (query.isEmpty() || SEARCH.any { o.str(it)?.lowercase()?.contains(query) == true })
-    }
-
-    private fun drawChips() {
-        chips.removeAllViews()
-        chips.addView(ui.chips(listOf(
-            ui.chip(olt?.second ?: tr("All OLTs"), olt != null, chevron = true) { v ->
-                ui.menu(v, listOf(Item(tr("All OLTs"), selected = olt == null) { olt = null; drawChips(); update() }) + all().map { it.optString("oltId") to it.optString("oltName") }.distinct().map { o -> Item(o.second, selected = o == olt) { olt = o; drawChips(); update() } })
-            },
-            ui.chip(tr("Without a plan"), without) { without = !without; drawChips(); update() })))
-    }
-
-    override fun update() {
-        save.text = tr("Choose the plan for %d ONUs", chosen.size)
-        ui.enable(save, chosen.isNotEmpty())
-        super.update()
-    }
-
-    override fun statusKey() = data.state
-    override fun placeholder() = data.placeholder()
-    override fun rows() = shown().map { o ->
-        val plan = o.optJSONObject("plan")
-        val k = key(o)
-        Row(o.str("name") ?: o.str("serial") ?: k.second, listOfNotNull(o.str("customer"), o.str("oltName"), o.str("pon")?.let { "PON $it" }, o.str("pppoeUsername"), o.str("router")).joinToString(" · "),
-            plan?.let { it.optString("name") + "\n" + money(it.optDouble("price"), it.str("currency")) } ?: tr("No plan"), if (plan == null) colors.muted else null, checked = k in chosen, choose = true) { if (!chosen.remove(k)) chosen += k; update() }
-    }
-
-    private companion object { val SEARCH = listOf("name", "serial", "customer", "customerCode", "pppoeUsername", "router", "odp", "area", "pon", "index") }
-}
-
 // ---- jobs (beta)
 
-fun workStatus(s: String) = when (s) { "assigned" -> tr("New"); "in_progress" -> tr("In progress"); "done" -> tr("Done"); "cancelled" -> tr("Cancelled"); else -> s }
-fun Colors.job(s: String) = when (s) { "assigned" -> primary; "in_progress" -> warning; "done" -> success; else -> muted }
+fun workStatus(s: String) = when (s) {
+    "requested" -> tr("Requested"); "assigned" -> tr("New"); "in_progress" -> tr("In progress"); "done" -> tr("Done"); "cancelled" -> tr("Cancelled"); "rejected" -> tr("Not approved"); else -> s
+}
+fun Colors.job(s: String) = when (s) { "requested", "assigned" -> primary; "in_progress" -> warning; "done" -> success; else -> muted }
 fun priorityLabel(p: String) = when (p) { "urgent" -> tr("Urgent"); "low" -> tr("Low"); else -> tr("Normal") }
 fun jobOpen(j: JSONObject) = j.optString("status") in listOf("assigned", "in_progress")
+private fun requested(j: JSONObject) = j.optString("status") == "requested"
+private fun waits(j: JSONObject) = jobOpen(j) && !j.isNull("delay")
+/** Something for SA(HAL) to decide. */
+fun needsAnswer(j: JSONObject) = requested(j) || waits(j)
 private fun late(j: JSONObject) = jobOpen(j) && j.str("dueOn")?.let { it < LocalDate.now().toString() } == true
+private fun team(j: JSONObject) = j.optJSONArray("members").map { it.optString("username") }.joinToString()
 
-fun Screen.jobRow(j: JSONObject, who: Boolean): Row {
+fun Screen.jobRow(j: JSONObject): Row {
     val colors = app.ui.colors
     val s = j.optString("status")
-    return Row(j.optString("title"), listOfNotNull(priorityLabel("urgent").takeIf { jobOpen(j) && j.optString("priority") == "urgent" }, j.str("assignee").takeIf { who }, j.str("onuName") ?: j.str("oltName"),
-        j.str("dueOn")?.let { if (late(j)) tr("Late: %s", it) else tr("Due %s", it) }).joinToString(" · "),
-        workStatus(s), if (late(j)) colors.danger else colors.job(s), icon = R.drawable.ic_list, pill = true, strong = s == "assigned") { app.push(JobScreen(app, j)) }
+    return Row(j.optString("title"), listOfNotNull(j.str("customer"), team(j).takeIf { it.isNotEmpty() } ?: tr("Asked by %s", j.optString("creator")),
+        priorityLabel("urgent").takeIf { (jobOpen(j) || requested(j)) && j.optString("priority") == "urgent" }, tr("Asks for another day").takeIf { waits(j) },
+        j.str("dueOn")?.let { if (late(j)) tr("Late: %s", Format.day(it)) else tr("Until %s", Format.day(it)) }).joinToString(" · "),
+        workStatus(s), if (late(j)) colors.danger else colors.job(s), icon = R.drawable.ic_list, pill = true, strong = s == "assigned" || needsAnswer(j)) { app.push(JobScreen(app, j.optLong("id"), j.optString("title"))) }
+}
+
+/** "New job" or "Request a job", for the roles that can. */
+fun jobAction(app: MainActivity): Action? {
+    val role = app.session!!.role
+    return if (!Roles.canAssignJobs(role) && !Roles.canRequestJobs(role)) null
+    else Action(R.drawable.ic_plus, if (Roles.canAssignJobs(role)) tr("New job") else tr("Request a job")) { jobForm(app) }
 }
 
 class WorkJobsScreen(app: MainActivity) : ListScreen(app, tr("Jobs")) {
-    private enum class Show { OPEN, MINE, CLOSED }
+    private enum class Show { OPEN, ANSWER, CLOSED }
     private val jobs = Data { api("GET", "/api/jobs") }
     private var show = Show.OPEN
     private val chips by lazy { FrameLayout(app) }
     override val subtitle get() = tr("Beta: new, may still change")
     override val poll = true
     override fun refresh() = jobs.load()
-    override fun actions() = listOfNotNull(Action(R.drawable.ic_plus, tr("New job")) { jobForm(app, null) }.takeIf { Roles.canAssignJobs(role) }, refreshAction())
+    override fun actions() = listOfNotNull(jobAction(app), refreshAction())
     override fun header(): View = ui.column(chips).also { drawChips() }
+    private fun all() = jobs.value?.optJSONArray("jobs").map { it }
+    private fun matches(j: JSONObject, s: Show) = when (s) { Show.OPEN -> jobOpen(j); Show.ANSWER -> needsAnswer(j); Show.CLOSED -> !jobOpen(j) && !requested(j) }
     private fun drawChips() {
         chips.removeAllViews()
-        chips.addView(ui.chips(Show.entries.map { s -> ui.chip(when (s) { Show.OPEN -> tr("Open"); Show.MINE -> tr("For me"); Show.CLOSED -> tr("Closed") }, s == show) { show = s; drawChips(); update() } }))
+        chips.addView(ui.chips(Show.entries.map { s ->
+            val name = when (s) { Show.OPEN -> tr("Open"); Show.ANSWER -> tr("Wait for an answer"); Show.CLOSED -> tr("Closed") }
+            ui.chip(name + if (jobs.value == null) "" else " ${all().count { matches(it, s) }}", s == show) { show = s; drawChips(); update() }
+        }))
     }
+    private var chipsFor: Any? = null
+    override fun update() { if (chipsFor !== jobs.value) { chipsFor = jobs.value; drawChips() }; super.update() }
     override fun statusKey() = listOf(jobs.state, show)
     override fun placeholder() = jobs.placeholder() ?: if (rows().isEmpty()) ui.empty(tr("No jobs here"), icon = R.drawable.ic_check_circle) else null
-    override fun rows() = jobs.value?.optJSONArray("jobs").map { it }.filter { when (show) { Show.OPEN -> jobOpen(it); Show.MINE -> it.optBoolean("canWork"); Show.CLOSED -> !jobOpen(it) } }.map { jobRow(it, who = true) }
+    override fun rows() = all().filter { matches(it, show) }.map { jobRow(it) }
 }
 
-class JobScreen(app: MainActivity, private var job: JSONObject) : PageScreen(app, tr("Job")) {
-    private val id = job.optLong("id")
-    override val subtitle get() = tr("From %s", job.optString("creator"))
+/** One job: the client, what to do and until when, photos and the report. */
+class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app, title) {
+    private val data = Data { api("GET", "/api/jobs/$id") }
+    private var sending = 0
+    private val pending get() = PhotoProvider.file(app, id).takeIf { it.length() > 0 }
+
     override val poll = true
-    override fun state() = job.toString()
-    override fun refresh() = app.background({ api("GET", "/api/jobs").optJSONArray("jobs").map { it }.find { it.optLong("id") == id } }) { now ->
-        if (now == null) { app.toast(tr("This job is not yours any more.")); app.back() } else { job = now; update(); app.showBar() }
-    }
+    override fun refresh() = data.load()
+    override fun state() = listOf(data.value?.toString(), data.error, sending, pending?.length())
+
+    private var barFor: Any? = null
+    override fun update() { super.update(); if (barFor !== data.value && app.top === this) { barFor = data.value; app.showBar() } }
 
     override fun actions(): List<Action> {
-        if (!job.optBoolean("canManage")) return emptyList()
-        return listOf(Action(R.drawable.ic_more, tr("Actions")) { v ->
-            ui.menu(v, if (jobOpen(job)) listOf(
-                Item(tr("Edit"), R.drawable.ic_edit) { jobForm(app, job) },
-                Item(tr("Cancel this job"), R.drawable.ic_trash, danger = true) { app.confirm(tr("Cancel this job?"), tr("%s is told about it.", job.optString("assignee")), tr("Cancel this job"), danger = true) { status("cancelled") } })
-            else listOf(Item(tr("Open again"), R.drawable.ic_rotate) { status("assigned") }))
-        })
+        val j = data.value?.optJSONObject("job") ?: return emptyList()
+        val manage = j.optBoolean("canManage")
+        val s = j.optString("status")
+        val items = listOfNotNull(
+            Item(tr("Edit"), R.drawable.ic_edit) { jobForm(app, j) }.takeIf { manage && jobOpen(j) },
+            Item(tr("Finish"), R.drawable.ic_check) { finish() }.takeIf { manage && jobOpen(j) && !j.optBoolean("canWork") },
+            Item(tr("Cancel this job"), R.drawable.ic_trash, danger = true) { app.confirm(tr("Cancel this job?"), tr("The team is told about it."), tr("Cancel this job"), danger = true) { status("cancelled") } }.takeIf { manage && jobOpen(j) },
+            Item(tr("Open again"), R.drawable.ic_rotate) { status("assigned") }.takeIf { manage && s in listOf("done", "cancelled") && (j.optJSONArray("members")?.length() ?: 0) > 0 })
+        return if (items.isEmpty()) listOf(refreshAction()) else listOf(Action(R.drawable.ic_more, tr("Actions")) { v -> ui.menu(v, items) })
     }
 
-    private fun status(s: String) = app.background({ api("POST", "/api/jobs/$id/status", json("status" to s)).getJSONObject("job") }) { job = it; update(); app.showBar() }
+    private fun post(path: String, body: JSONObject, done: String? = null) = app.background({ api("POST", "/api/jobs/$id/$path", body) }, onEnd = { refresh() }) { if (done != null) app.toast(done) }
+    private fun status(s: String) = post("status", json("status" to s))
+
+    private fun finish() = app.push(FormScreen(app, tr("Finish"), listOf(Field("report", tr("Report: what was wrong, and what was done"), Kind.LINES, required = true, max = 4000)), submit = tr("Send the report"),
+        intro = if (data.value?.optJSONArray("files")?.length() == 0) tr("There are no photos yet. Add them before you finish, if you have some.") else "",
+        save = { v -> api("POST", "/api/jobs/$id/status", json("status" to "done", "report" to v["report"])) }))
+
+    private fun askDelay() = app.push(FormScreen(app, tr("Ask for another day"), listOf(
+        Field("to", tr("New day"), Kind.DATE, LocalDate.now().plusDays(1).toString(), required = true), Field("reason", tr("Why"), Kind.LINES, required = true, max = 500)), submit = tr("Send"),
+        intro = tr("SA(HAL) answers your request. Until then the old deadline stays."), save = { v -> api("POST", "/api/jobs/$id/delay", JSONObject(v)) }))
 
     override fun build() {
-        val s = job.optString("status")
-        add(ui.card(ui.row(ui.text(job.optString("title"), 19f, bold = true), ui.pill(workStatus(s), colors.job(s)), grow = setOf(0), gap = 10), job.str("description")?.let { ui.text(it, 15f) } ?: ui.text(tr("No description"), 14f, colors.muted)))
-        add(values(tr("Priority") to priorityLabel(job.optString("priority")), tr("Due date") to job.str("dueOn"), tr("Who") to job.str("assignee"), "OLT" to job.str("oltName"),
-            tr("Started") to job.str("startedAt")?.let(Format::time), tr("Finished") to job.str("finishedAt")?.let(Format::time)))
-        job.str("resultNote")?.let { heading(tr("Result")); add(ui.surface(ui.text(it, 15f), 14)) }
-        val olt = job.str("oltId")
-        val onu = job.str("onuIndex")
-        if (olt != null && onu != null) add(group(listOf(Row(job.str("onuName") ?: onu, tr("Open the ONU"), icon = R.drawable.ic_onu) { app.push(OnuScreen(app, olt, onu, job.str("onuName") ?: onu)) })))
-        if (!job.optBoolean("canWork")) return
-        if (s == "assigned") add(ui.button(tr("Start"), Style.PRIMARY, R.drawable.ic_play) { status("in_progress") })
-        add(ui.button(tr("Finish"), if (s == "assigned") Style.TONAL else Style.PRIMARY, R.drawable.ic_check) {
-            app.push(FormScreen(app, tr("Finish"), listOf(Field("note", tr("What was done"), Kind.LINES, max = 2000)), submit = tr("Finish"),
-                save = { v -> Api.call(app.session!!, "POST", "/api/jobs/$id/status", json("status" to "done", "note" to v["note"])) }))
-        })
+        val d = data.value ?: return add(data.placeholder())
+        if (data.error != null) add(ui.note(tr("This may be old: %s", data.error), colors.warning))
+        val j = d.getJSONObject("job")
+        val s = j.optString("status")
+        val works = j.optBoolean("canWork")
+        val manages = j.optBoolean("canManage")
+        val urgent = j.optString("priority") == "urgent"
+        add(ui.card(ui.row(ui.text(j.optString("title"), 19f, bold = true), ui.pill(workStatus(s), colors.job(s)), grow = setOf(0), gap = 10), ui.text(j.str("description") ?: tr("No description"), 15f, if (j.str("description") == null) colors.muted else colors.text),
+            ui.row(ui.icon(R.drawable.ic_calendar, if (late(j)) colors.danger else colors.muted, 18), ui.text(j.str("dueOn")?.let { if (late(j)) tr("Late: %s", Format.day(it)) else tr("Until %s", Format.day(it)) } ?: tr("No deadline"), 14f, if (late(j)) colors.danger else colors.text, bold = true),
+                ui.pill(priorityLabel(j.optString("priority")), if (urgent) colors.danger else colors.muted), grow = setOf(1), gap = 8)))
+
+        j.optJSONObject("delay")?.takeIf { jobOpen(j) }?.let { w ->
+            add(ui.note(tr("%s asks to do this on %s:", w.str("by") ?: tr("The team"), Format.day(w.str("to"))) + "\n" + w.optString("reason"), colors.warning, R.drawable.ic_calendar))
+            if (manages) add(ui.row(ui.button(tr("Refuse")) { post("delay/answer", json("accept" to false), tr("The deadline stays")) }, ui.button(tr("Accept"), Style.PRIMARY) { post("delay/answer", json("accept" to true), tr("New deadline saved")) }, grow = setOf(0, 1), gap = 10), 8)
+        }
+        if (manages && requested(j)) add(ui.row(ui.button(tr("Refuse")) { app.confirm(tr("Refuse this request?"), tr("%s is told about it.", j.optString("creator")), tr("Refuse"), danger = true) { status("rejected") } }, ui.button(tr("Approve…"), Style.PRIMARY, R.drawable.ic_check) { jobForm(app, j) }, grow = setOf(0, 1), gap = 10))
+        if (j.optBoolean("canWithdraw")) add(ui.button(tr("Take the request back"), Style.DANGER) { app.confirm(tr("Take the request back?"), "", tr("Take the request back"), danger = true) { status("cancelled") } })
+        if (works) {
+            if (s == "assigned") add(ui.button(tr("Start"), Style.PRIMARY, R.drawable.ic_play) { status("in_progress") })
+            add(ui.row(*listOfNotNull(ui.button(tr("Finish"), if (s == "assigned") Style.TONAL else Style.PRIMARY, R.drawable.ic_check) { finish() }, if (waits(j)) null else ui.button(tr("Another day"), icon = R.drawable.ic_calendar) { askDelay() }).toTypedArray(), grow = if (waits(j)) setOf(0) else setOf(0, 1), gap = 10), 8)
+        }
+
+        val c = d.optJSONObject("client")
+        heading(tr("Client"))
+        if (c == null) add(ui.text(j.str("customer")?.let { tr("%s was deleted.", it) } ?: tr("No client"), 14f, colors.muted)) else {
+            val dev = c.optJSONObject("device") ?: JSONObject()
+            add(contactButtons(c))
+            add(group(listOfNotNull(
+                Row(c.optString("name"), c.optString("code"), deviceLabel(c.deviceState), colors.device(c.deviceState), icon = R.drawable.ic_user, pill = true) { app.push(ClientScreen(app, c.optLong("id"), c.optString("name"))) },
+                c.str("address")?.let { Row(tr("Address"), it) }, c.str("phone")?.let { Row(tr("Phone"), end = it) }, dev.num("rxPowerDbm")?.let { Row(tr("RX power"), end = Format.number(it, "dBm")) }, dev.str("serial")?.let { Row(tr("Serial number"), end = it) },
+                c.str("odp")?.let { o -> Row("ODP", end = o + (c.str("odpPort")?.let { " · " + tr("Port %s", it) } ?: "")) }, c.optJSONObject("way")?.str("odc")?.let { Row("ODC", end = it) }, c.optJSONObject("plan")?.str("name")?.let { Row(tr("Plan"), end = it) }, c.str("notes")?.let { Row(tr("Notes"), it) })))
+        }
+
+        photos(d, j, works)
+        if (j.str("report") != null || !jobOpen(j)) { heading(tr("Report")); add(ui.surface(ui.text(j.str("report") ?: tr("No report"), 15f), 14)) }
+        heading(tr("Details"))
+        add(values(tr("Team") to team(j).ifEmpty { null }, tr("From") to j.str("creator"), tr("Created") to Format.time(j.str("createdAt")), tr("Started") to j.str("startedAt")?.let(Format::time), tr("Finished") to j.str("finishedAt")?.let(Format::time)))
+    }
+
+    // ---- photos
+
+    private fun photos(d: JSONObject, j: JSONObject, works: Boolean) {
+        val files = d.optJSONArray("files").map { it }
+        heading(tr("Photos"), if (files.isEmpty()) null else ui.text("${files.size}", 14f, colors.muted))
+        if (files.isEmpty() && !works) add(ui.text(tr("No photos"), 14f, colors.muted))
+        if (files.isNotEmpty()) add(ui.grid(files.map { f -> photo(f, j.optBoolean("canManage") || (works && f.optString("uploader") == session.username)) }, 3, 8))
+        if (!works) return
+        if (sending > 0) return add(ui.text(tr("Sending…"), 14f, colors.muted))
+        if (pending != null) {
+            add(ui.note(tr("A photo was not sent yet."), colors.warning, R.drawable.ic_camera))
+            return add(ui.row(ui.button(tr("Delete")) { pending?.delete(); update() }, ui.button(tr("Send it"), Style.PRIMARY, R.drawable.ic_upload) { sendTaken() }, grow = setOf(0, 1), gap = 10), 8)
+        }
+        add(ui.row(ui.button(tr("Camera"), icon = R.drawable.ic_camera) { app.takePhoto(id) { if (pending != null) sendTaken() } },
+            ui.button(tr("Gallery"), icon = R.drawable.ic_image) { app.pickFile("image/*") { uri -> send({ app.contentResolver.openInputStream(uri)!!.use { it.readBytes() } }) {} } }, grow = setOf(0, 1), gap = 10))
+    }
+
+    private fun sendTaken() { val file = PhotoProvider.file(app, id); send({ file.readBytes() }) { file.delete() } }
+
+    private fun send(read: () -> ByteArray, sent: () -> Unit) {
+        sending++
+        update()
+        app.background({ val small = smaller(read()); Api.upload(session, "/api/jobs/$id/files", "image/jpeg") { ByteArrayInputStream(small) } }, onDone = { sending-- }, onEnd = { update(); refresh() }) { sent() }
+    }
+
+    private fun photo(f: JSONObject, canDelete: Boolean): View {
+        val key = "$id/${f.optLong("id")}"
+        val view = ImageView(app).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(colors.field, 12); clipToOutline = true; contentDescription = tr("Photo from %s", f.optString("uploader")); minimumHeight = ui.dp(104) }
+        val now = PHOTOS.get(key)
+        if (now != null) view.setImageBitmap(now) else app.background({ decode(Api.bytes(session, "/api/jobs/$id/files/${f.optLong("id")}"), 1000) ?: throw ApiException(-1, "") }, onError = { true }) { PHOTOS.put(key, it); view.setImageBitmap(it) }
+        view.setOnClickListener {
+            val big = PHOTOS.get(key) ?: return@setOnClickListener
+            lateinit var dialog: android.app.Dialog
+            dialog = ui.dialog(tr("Photo from %s", f.optString("uploader")), ui.column(ImageView(app).apply { setImageBitmap(big); adjustViewBounds = true }, ui.text(Format.time(f.str("createdAt")), 13f, colors.muted), gap = 8),
+                *listOfNotNull(if (canDelete) ui.button(tr("Delete"), Style.DANGER) { dialog.dismiss(); app.background({ api("DELETE", "/api/jobs/$id/files/${f.optLong("id")}") }, onEnd = { refresh() }) {} } else null, ui.button(tr("Close")) { dialog.dismiss() }).toTypedArray())
+            dialog.show()
+        }
+        return FrameLayout(app).apply { addView(view, FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(104))) }
+    }
+
+    companion object {
+        private val PHOTOS = object : android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
+
+        /** The picture, at most about `side` pixels: a photo of a phone is far larger than needed. */
+        private fun decode(data: ByteArray, side: Int): Bitmap? {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, o)
+            o.inJustDecodeBounds = false
+            o.inSampleSize = 1
+            while (maxOf(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= side) o.inSampleSize *= 2
+            return BitmapFactory.decodeByteArray(data, 0, data.size, o)
+        }
+
+        /** A JPEG of at most 1600 pixels, turned the right way up. */
+        internal fun smaller(data: ByteArray): ByteArray {
+            val picture = decode(data, 1600) ?: throw ApiException(-1, tr("This file is not a picture the phone can read."))
+            val turn = try { when (ExifInterface(ByteArrayInputStream(data)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f } } catch (_: Exception) { 0f }
+            val scale = minOf(1f, 1600f / maxOf(picture.width, picture.height))
+            val right = Bitmap.createBitmap(picture, 0, 0, picture.width, picture.height, Matrix().apply { postScale(scale, scale); postRotate(turn) }, true)
+            return ByteArrayOutputStream().also { right.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
+        }
     }
 }
 
-/** New job, or change one. With `oltId` and `onu` the job is about that ONU. */
-fun jobForm(app: MainActivity, old: JSONObject?, oltId: String? = null, onu: Onu? = null) {
-    val live = app.live!!
-    val startOlt = old?.str("oltId") ?: oltId ?: ""
-    val startOnu = old?.str("onuIndex") ?: onu?.index ?: ""
-    val none = Option("", tr("None"))
-    fun onus(olt: String): List<Option> {
-        val list = live.onus[olt].orEmpty().map { Option(it.index, it.name, it.pon?.let { p -> "PON $p" } ?: "") }.sortedBy { it.label.lowercase() }
-        val missing = startOnu.takeIf { olt == startOlt && it.isNotEmpty() && list.none { o -> o.value == startOnu } }?.let { Option(it, old?.str("onuName") ?: onu?.name ?: it) }
-        return listOfNotNull(none, missing) + list
-    }
-    app.push(object : FormScreen(app, if (old == null) tr("New job") else tr("Edit"), listOf(
-        Field("title", tr("Title"), value = old?.str("title") ?: "", required = true, max = 120),
-        Field("assignedTo", tr("Who"), Kind.SELECT, old?.str("assignedTo") ?: "", listOfNotNull(old?.str("assignedTo")?.let { Option(it, old.optString("assignee")) }), required = true),
-        Field("description", tr("What to do"), Kind.LINES, old?.str("description") ?: "", max = 2000),
-        Field("priority", tr("Priority"), Kind.SELECT, old?.str("priority") ?: "normal", listOf("urgent", "normal", "low").map { Option(it, priorityLabel(it)) }),
-        Field("dueOn", tr("Due date"), Kind.DATE, old?.str("dueOn") ?: ""),
-        Field("oltId", "OLT", Kind.SELECT, startOlt, listOf(none) + live.olts.orEmpty().map { Option(it.id, it.name) }),
-        Field("onuIndex", "ONU", Kind.SELECT, startOnu, onus(startOlt), visible = { it["oltId"] != "" })),
-        onChange = { key -> if (key == "oltId") { val olt = form.values()["oltId"]!!; form.set("onuIndex", ""); form.options("onuIndex", onus(olt)); live.send("get-olt-detail", "id" to olt) } },
-        load = {
-            app.background({ Api.call(app.session!!, "GET", "/api/jobs/assignees").optJSONArray("users").map { it } }) { users ->
-                val list = users.map { Option(it.optString("id"), it.optString("username"), Roles.label(it.optString("role"))) }
-                val now = old?.str("assignedTo")?.takeIf { a -> list.none { it.value == a } }?.let { Option(it, old.optString("assignee")) }
-                form.options("assignedTo", listOfNotNull(now) + list)
-                if (list.isEmpty()) form.error("assignedTo", tr("There is no technician in your areas."))
+/**
+ * New job, or change one. `job` may also hold only the first values, like the
+ * client. SA(HAL) gives a job to a team; a lead technician asks for one.
+ */
+fun jobForm(app: MainActivity, job: JSONObject = JSONObject()) {
+    val s = app.session ?: return
+    val assign = Roles.canAssignJobs(s.role)
+    val id = job.num("id")?.toLong()
+    val approve = requested(job)
+    // The client is chosen first: a job is always about a person.
+    if (id == null && job.str("customerId") == null) return app.push(PickClientScreen(app) { c -> jobForm(app, json("customerId" to c.optLong("id"), "customer" to c.optString("name"), "title" to if (troubled(c)) deviceLabel(c.deviceState) else null)) })
+    val members = job.optJSONArray("members").map { it }
+    val now = members.map { Option(it.optString("id"), it.optString("username")) }
+    app.push(FormScreen(app, if (approve) tr("Approve the request") else if (id != null) tr("Edit") else if (assign) tr("New job") else tr("Request a job"), listOfNotNull(
+        Field("title", tr("Title"), value = job.str("title") ?: "", required = true, max = 120, hint = tr("For example: no signal")),
+        Field("members", tr("Who does it (one or more)"), Kind.MANY, now.joinToString("\n") { it.value }, now, required = true).takeIf { assign },
+        Field("description", tr("What to do"), Kind.LINES, job.str("description") ?: "", max = 2000),
+        Field("dueOn", tr("Deadline"), Kind.DATE, job.str("dueOn") ?: ""),
+        Field("priority", tr("Priority"), Kind.SELECT, job.str("priority") ?: "normal", listOf("urgent", "normal", "low").map { Option(it, priorityLabel(it)) })),
+        submit = if (approve) tr("Approve and give") else if (id != null) tr("Save") else if (assign) tr("Give the job") else tr("Send the request"),
+        intro = tr("Client: %s", job.str("customer") ?: "–") + if (assign) "" else "\n" + tr("SA(HAL) reads your request and decides who does it."),
+        load = if (!assign) null else ({
+            app.background({ Api.call(s, "GET", "/api/jobs/assignees").optJSONArray("users").map { it } }) { users ->
+                val list = users.map { Option(it.optString("id"), it.optString("username"), Roles.label(it.optString("role")) + " · " + tr("%d open jobs", it.optInt("openJobs"))) }
+                form.options("members", now.filter { o -> list.none { it.value == o.value } } + list)
+                if (list.isEmpty()) form.error("members", tr("There are no technicians yet."))
             }
-            if (startOlt.isNotEmpty()) live.send("get-olt-detail", "id" to startOlt)
-        },
-        save = { v -> Api.call(app.session!!, if (old == null) "POST" else "PATCH", "/api/jobs" + (old?.let { "/" + it.optLong("id") } ?: ""), JSONObject(v).put("assignedTo", v["assignedTo"]!!.toLong())) }) {
-        // The ONUs of the chosen OLT arrive over the live connection.
-        override fun update() { super.update(); form.options("onuIndex", onus(form.values()["oltId"]!!)) }
+        })) { v ->
+        val body = JSONObject(v.filterKeys { it != "members" })
+        if (job.str("customerId") != null) body.put("customerId", job.optLong("customerId"))
+        if (assign) body.put("members", JSONArray(v["members"]!!.split("\n").filter { it.isNotEmpty() }.map { it.toLong() }))
+        Api.call(s, if (id == null) "POST" else "PATCH", if (id != null) "/api/jobs/$id" else if (assign) "/api/jobs" else "/api/jobs/requests", body)
     })
-}
-
-// ---- the map tab
-
-/** The map of the OLT that was shown last, else of the first one. */
-fun mapTab(app: MainActivity): Screen {
-    val olts = app.live?.olts.orEmpty()
-    val last = app.getSharedPreferences("map", android.content.Context.MODE_PRIVATE).getString("olt", null)
-    val olt = olts.find { it.id == last } ?: olts.firstOrNull() ?: return NoMapScreen(app)
-    return MapScreen(app, olt.id)
-}
-
-class NoMapScreen(app: MainActivity) : PageScreen(app, tr("FTTH map")) {
-    override fun state() = live.olts?.size
-    override fun build() {
-        val olts = live.olts ?: return add(busy())
-        if (olts.isEmpty()) add(ui.empty(tr("No OLTs"), tr("Each map belongs to an OLT. Add an OLT first."), R.drawable.ic_map_pin))
-        else app.later(0) { if (app.top === this) app.select(Tab.MAP) }
-    }
 }

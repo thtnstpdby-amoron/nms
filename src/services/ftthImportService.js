@@ -51,7 +51,7 @@ const SPECS = {
             c('latitude', 'latitude', 'num'), c('longitude', 'longitude', 'num'), c('splitter_ports', 'splitterPorts', 'int'), c('odc_code', null, 'ref')],
     },
     customer: {
-        parse: V.parseCustomer, key: 'customer_code',
+        parse: (body, options) => V.parseCustomer(body, { ...options, codeRequired: true }), key: 'customer_code',
         columns: [c('customer_code', 'customerCode', 'code', true), c('name', 'name', 'line', true), c('phone', 'phone'), c('address', 'address'),
             c('latitude', 'latitude', 'num'), c('longitude', 'longitude', 'num'), c('service_package', 'servicePackage'),
             c('odp_area', null, 'ref'), c('odp_name', null, 'ref'), c('odp_port', 'odpPort', 'int'), c('onu_index', 'onuIndex'),

@@ -17,36 +17,30 @@ class UsersScreen(app: MainActivity) : PageScreen(app, tr("Users")) {
         add(group(list.map { u ->
             val r = u.optString("role")
             Row(u.optString("username"), listOf(Roles.label(r), if (r == Roles.SUPER_ADMIN) tr("All areas") else u.optJSONArray("areas").strings().joinToString().ifEmpty { tr("No areas") }).joinToString("\n"),
-                icon = if (Roles.isAdmin(r)) R.drawable.ic_shield else R.drawable.ic_user) { edit(u) }
+                icon = if (Roles.isSuperAdmin(r)) R.drawable.ic_shield else R.drawable.ic_user) { edit(u) }
         }))
     }
 
     private fun edit(u: JSONObject?) {
         val old = u?.optString("role")
-        val superAdmin = role == Roles.SUPER_ADMIN
         val self = u?.optString("username").equals(session.username, ignoreCase = true)
-        val roles = listOfNotNull(Roles.ADMIN.takeIf { superAdmin || old == it }, Roles.LEAD_TECHNICIAN, Roles.TECHNICIAN, Roles.BILLING, Roles.VIEWER)
+        val roles = listOf(Roles.TECHNICIAN, Roles.LEAD_TECHNICIAN, Roles.ADMIN, Roles.VIEWER, Roles.SUPER_ADMIN)
         val id = u?.optLong("id")
         val fields = ArrayList<Field>()
         fields += Field("username", tr("Username"), value = u?.optString("username") ?: "", required = true)
         fields += Field("password", tr("Password"), Kind.PASSWORD, required = u == null, help = if (u == null) tr("At least 6 characters.") else tr("Leave empty to keep the current one."))
-        if (old != Roles.SUPER_ADMIN && !self) {
-            fields += Field("role", tr("Role"), Kind.SELECT, old ?: Roles.TECHNICIAN, roles.map { Option(it, Roles.label(it)) })
-            fields += Field("areas", tr("Areas"), Kind.MANY, u?.optJSONArray("areas").strings().joinToString("\n"), (areas.value.orEmpty() + u?.optJSONArray("areas").strings()).distinct().map { Option(it) })
+        if (!self) {
+            fields += Field("role", tr("Role"), Kind.SELECT, old ?: Roles.TECHNICIAN, roles.map { Option(it, Roles.label(it), Roles.hint(it)) }, help = tr("There can be several SA(HAL) users."))
+            fields += Field("areas", tr("Areas"), Kind.MANY, u?.optJSONArray("areas").strings().joinToString("\n"), (areas.value.orEmpty() + u?.optJSONArray("areas").strings()).distinct().map { Option(it) }, visible = { it["role"] != Roles.SUPER_ADMIN })
         }
         app.push(object : FormScreen(app, if (u == null) tr("Add user") else u.optString("username"), fields, save = { v ->
             val body = json("username" to v["username"])
             if (!v["password"].isNullOrEmpty()) body.put("password", v["password"])
-            v["role"]?.let { body.put("role", it).put("areas", JSONArray(v["areas"]!!.split("\n").filter { a -> a.isNotEmpty() })) }
+            v["role"]?.let { body.put("role", it).put("areas", JSONArray(if (it == Roles.SUPER_ADMIN) emptyList<String>() else v["areas"]!!.split("\n").filter { a -> a.isNotEmpty() })) }
             if (id == null) Api.call(app.session!!, "POST", "/api/users", body) else Api.call(app.session!!, "PATCH", if (self) "/api/users/me" else "/api/users/$id", body)
         }) {
-            override fun actions() = if (u == null || self || old == Roles.SUPER_ADMIN) emptyList() else listOf(Action(R.drawable.ic_more, tr("Actions")) { v ->
-                ui.menu(v, listOfNotNull(
-                    Item(tr("Make super admin"), R.drawable.ic_shield) {
-                        app.confirm(tr("Hand over the super admin seat?"), tr("%s becomes the only super admin and you become a normal administrator.", u.optString("username")), tr("Hand over"), danger = true) {
-                            app.background({ Api.call(app.session!!, "POST", "/api/users/$id/promote-super-admin") }) { app.toast(tr("Saved")); app.signOut() }
-                        }
-                    }.takeIf { superAdmin && old == Roles.ADMIN },
+            override fun actions() = if (u == null || self) emptyList() else listOf(Action(R.drawable.ic_more, tr("Actions")) { v ->
+                ui.menu(v, listOf(
                     Item(tr("Delete"), R.drawable.ic_trash, danger = true) {
                         app.confirm(tr("Delete %s?", u.optString("username")), tr("This user is signed out everywhere and cannot sign in again."), tr("Delete"), danger = true) {
                             app.background({ Api.call(app.session!!, "DELETE", "/api/users/$id") }) { app.back() }

@@ -355,15 +355,22 @@ async function updateOdpWithOdc(oltId, odpId, updates, { oltExists }) {
 /* ------------------------------------------------------------------ customers */
 
 const CUSTOMER_COLS = ['customer_code', 'name', 'phone', 'address', 'latitude', 'longitude', 'service_package', 'odp_id', 'odp_port',
-    'onu_index', 'installation_status', 'service_status', 'installed_on', 'technician_notes'];
+    'onu_index', 'installation_status', 'service_status', 'installed_on', 'technician_notes', 'phone2', 'email', 'service_plan_id', 'due_on', 'last_paid_on', 'billing_notes'];
+
+const DATE_COLS = ['installed_on', 'due_on', 'last_paid_on'];
 
 const CUSTOMER_SELECT = `
     SELECT c.*, d.name AS odp_name, d.splitter_ports AS odp_splitter_ports,
-           u.odp_id AS onu_odp_id, ud.name AS onu_odp_name, (u.id IS NOT NULL) AS onu_registered
+           u.odp_id AS onu_odp_id, ud.name AS onu_odp_name, (u.id IS NOT NULL) AS onu_registered,
+           COALESCE(a.name, ua.name) AS area_name, u.pppoe_username, u.pppoe_router_id,
+           p.name AS plan_name, p.price AS plan_price, p.download_mbps, p.upload_mbps
       FROM ftth_customers c
       LEFT JOIN odps d  ON d.id = c.odp_id
       LEFT JOIN onus u  ON u.olt_id = c.olt_id AND u.onu_index = c.onu_index
-      LEFT JOIN odps ud ON ud.id = u.odp_id`;
+      LEFT JOIN odps ud ON ud.id = u.odp_id
+      LEFT JOIN olt_areas a  ON a.id = d.area_id
+      LEFT JOIN olt_areas ua ON ua.id = ud.area_id
+      LEFT JOIN service_plans p ON p.id = c.service_plan_id`;
 
 function customerOut(r) {
     return {
@@ -374,6 +381,8 @@ function customerOut(r) {
         onuSerialSnapshot: r.onu_serial_snapshot, onuBoundAt: iso(r.onu_bound_at),
         installationStatus: r.installation_status, serviceStatus: r.service_status,
         installedOn: isoDate(r.installed_on), technicianNotes: r.technician_notes,
+        phone2: r.phone2, email: r.email, areaName: r.area_name ?? null,
+        servicePlanId: r.service_plan_id, dueOn: isoDate(r.due_on), lastPaidOn: isoDate(r.last_paid_on), billingNotes: r.billing_notes,
         createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
     };
 }
@@ -401,6 +410,11 @@ async function getCustomerRow(id) {
 }
 
 async function checkCustomerRefs(db, oltId, next) {
+    if (next.service_plan_id != null) {
+        const plan = (await db.query('SELECT active FROM service_plans WHERE id = $1', [next.service_plan_id])).rows[0];
+        if (!plan) throw new FtthRefusal(400, 'PLAN_NOT_FOUND', 'This service plan no longer exists.', { field: 'servicePlanId' });
+        if (!plan.active) throw new FtthRefusal(400, 'PLAN_NOT_OFFERED', 'This service plan is not offered any more.', { field: 'servicePlanId' });
+    }
     if (next.odp_id != null) {
         const odp = await odpWithOlt(db, next.odp_id);
         if (!odp) throw new FtthRefusal(400, 'ODP_NOT_FOUND', 'The selected ODP does not exist.', { field: 'odpId' });
@@ -428,11 +442,20 @@ async function refusalContext(oltId, before, next) {
     return ctx;
 }
 
+// C00001, C00002, … after the highest one in use. The lock keeps two new
+// clients from getting the same code.
+async function nextCustomerCode(db) {
+    await db.query(`SELECT pg_advisory_xact_lock(hashtext('nms-customer-code'))`);
+    const { rows } = await db.query(`SELECT COALESCE(max(substr(customer_code, 2)::int), 0) + 1 AS n FROM ftth_customers WHERE customer_code ~ '^C[0-9]{5,8}$'`);
+    return `C${String(rows[0].n).padStart(5, '0')}`;
+}
+
 async function createCustomer(oltId, values, { oltExists, session, serialFor = () => null }) {
     try {
         return await withOltWrite(oltId, { oltExists }, async (db, tx) => {
             await checkCustomerRefs(db, oltId, values);
             const row = { olt_id: oltId, ...values };
+            if (row.customer_code == null) row.customer_code = await nextCustomerCode(db);
             if (values.onu_index != null) {
                 row.onu_serial_snapshot = serialFor(oltId, values.onu_index) ?? null;
                 row.onu_bound_at = new Date();
@@ -459,7 +482,7 @@ async function updateCustomer(id, values, { oltExists, session, serialFor = () =
         return await withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
             const before = (await db.query(`SELECT * FROM ftth_customers WHERE id = $1 FOR UPDATE`, [id])).rows[0];
             if (!before) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
-            before.installed_on = isoDate(before.installed_on);      // compare dates as YYYY-MM-DD
+            for (const k of DATE_COLS) before[k] = isoDate(before[k]);      // compare dates as YYYY-MM-DD
             const change = { ...values };
             // A port number belongs to one ODP: a new ODP without a new port
             // (or no ODP at all) clears the port.
@@ -474,6 +497,7 @@ async function updateCustomer(id, values, { oltExists, session, serialFor = () =
             await checkCustomerRefs(db, before.olt_id, {
                 odp_id: has(change, 'odp_id') ? change.odp_id : null,
                 onu_index: has(change, 'onu_index') && change.onu_index !== before.onu_index ? change.onu_index : null,
+                service_plan_id: has(change, 'service_plan_id') && change.service_plan_id !== before.service_plan_id ? change.service_plan_id : null,
             });
             // Binding a (different) ONU records its serial and time. Clearing
             // the binding keeps the last snapshot (history of the site).
@@ -487,7 +511,7 @@ async function updateCustomer(id, values, { oltExists, session, serialFor = () =
             if (!Object.keys(change).length) return getCustomer(id, db);
             const q = updateSql('ftth_customers', id, change);
             const after = (await db.query(q.text, q.values)).rows[0];
-            after.installed_on = isoDate(after.installed_on);        // same form as `before`
+            for (const k of DATE_COLS) after[k] = isoDate(after[k]);        // same form as `before`
             const action = has(change, 'onu_index')
                 ? (after.onu_index == null ? 'UNBIND_CUSTOMER_ONU' : 'BIND_CUSTOMER_ONU')
                 : 'EDIT_CUSTOMER';
@@ -655,7 +679,7 @@ module.exports = {
     listOtbs, getOtb, getOtbRow, createOtb, updateOtb, deleteOtb,
     listOdcs, getOdc, getOdcRow, createOdc, updateOdc, deleteOdc,
     checkOdcForOdp, createOdpWithOdc, updateOdpWithOdc,
-    listCustomers, getCustomer, getCustomerRow, createCustomer, updateCustomer, deleteCustomer,
+    CUSTOMER_SELECT, customerOut, nextCustomerCode, listCustomers, getCustomer, getCustomerRow, createCustomer, updateCustomer, deleteCustomer,
     getOdpPorts, listOnuOptions, nearestOdps, rankCandidates, listForMap,
     listOdcsOfOtb, listOdpsOfOdc,
 };

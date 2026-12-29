@@ -13,7 +13,7 @@
 
 import { store } from '../core/store.js';
 import { oltSsh } from '../utils/oltSsh.js';
-import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
+import { isSuperAdmin, hasRouterAccess } from '../utils/roles.js';
 import { previewHtml, previewBlocked, resultHtml, isApplied } from './changeFlow.js';
 import {
     icon, esc, toast, confirmDialog, openDialog, onuStatusBadge, onuStatusMeta, emptyState,
@@ -57,7 +57,7 @@ export function onuIdentity(oltId, onuIndex) {
 // (ADMIN_ONLY_ACTIONS); the UI hides them instead of offering a dead button.
 export function onuCaps(oltId) {
     const { isZte } = onuIdentity(oltId, '');
-    const admin = hasAdminPrivileges(store.currentUser);
+    const admin = isSuperAdmin(store.currentUser);
     return { cli: admin && isZte, admin, isZte };
 }
 

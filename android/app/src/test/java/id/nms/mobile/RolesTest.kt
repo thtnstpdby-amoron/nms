@@ -9,19 +9,29 @@ import org.junit.Test
 class RolesTest {
     private fun modules(role: String, vendor: String = Roles.ZTE) = Roles.oltModules(role, vendor)
 
-    @Test fun techniciansHaveNoRouters() {
-        for (role in listOf(Roles.TECHNICIAN, Roles.LEAD_TECHNICIAN, Roles.BILLING)) assertFalse(Tab.ROUTERS in Roles.tabs(role))
-        for (role in listOf(Roles.VIEWER, Roles.ADMIN, Roles.SUPER_ADMIN)) assertTrue(Tab.ROUTERS in Roles.tabs(role))
+    @Test fun tabsPerRole() {
+        assertEquals(listOf(Tab.HOME, Tab.CLIENTS, Tab.PLANS, Tab.MAP, Tab.MORE), Roles.tabs(Roles.ADMIN))
+        assertEquals(listOf(Tab.HOME, Tab.JOBS, Tab.CLIENTS, Tab.MAP, Tab.MORE), Roles.tabs(Roles.TECHNICIAN))
+        assertEquals(listOf(Tab.HOME, Tab.OLTS, Tab.JOBS, Tab.MAP, Tab.MORE), Roles.tabs(Roles.LEAD_TECHNICIAN))
+        for (role in listOf(Roles.VIEWER, Roles.SUPER_ADMIN)) assertEquals(listOf(Tab.HOME, Tab.OLTS, Tab.ROUTERS, Tab.MAP, Tab.MORE), Roles.tabs(role))
     }
 
     @Test fun oltPagesPerRole() {
+        for (role in listOf(Roles.TECHNICIAN, Roles.ADMIN)) { assertTrue(modules(role).isEmpty()); assertFalse(Roles.canSeeRouters(role)); assertFalse(Roles.canSeeAlerts(role)) }
         val everyone = listOf(Module.ONUS, Module.MAP)
-        for (role in listOf(Roles.VIEWER, Roles.TECHNICIAN, Roles.BILLING, "something new")) assertEquals(everyone, modules(role))
+        assertEquals(everyone, modules(Roles.VIEWER))
         assertEquals(everyone + Module.TOPOLOGY, modules(Roles.LEAD_TECHNICIAN))
-        for (role in listOf(Roles.ADMIN, Roles.SUPER_ADMIN)) {
-            assertEquals(Module.entries, modules(role))
-            assertEquals(everyone + Module.TOPOLOGY + Module.PON, modules(role, "cdata"))      // configuration pages exist for ZTE only
-        }
+        assertEquals(Module.entries, modules(Roles.SUPER_ADMIN))
+        assertEquals(everyone + Module.TOPOLOGY + Module.PON, modules(Roles.SUPER_ADMIN, "cdata"))      // configuration pages exist for ZTE only
+    }
+
+    @Test fun alertsJobsAndPlansPerRole() {
+        val all = listOf(Roles.SUPER_ADMIN, Roles.ADMIN, Roles.LEAD_TECHNICIAN, Roles.TECHNICIAN, Roles.VIEWER)
+        assertEquals(listOf(Roles.SUPER_ADMIN, Roles.LEAD_TECHNICIAN), all.filter(Roles::canSeeAlerts))
+        assertEquals(listOf(Roles.SUPER_ADMIN), all.filter(Roles::canAssignJobs))
+        assertEquals(listOf(Roles.LEAD_TECHNICIAN), all.filter(Roles::canRequestJobs))
+        assertEquals(listOf(Roles.SUPER_ADMIN, Roles.ADMIN), all.filter(Roles::canManagePlans))
+        assertEquals(listOf(Roles.LEAD_TECHNICIAN, Roles.TECHNICIAN), all.filter(Roles::worksOutside))
     }
 
     @Test fun serverAddress() {

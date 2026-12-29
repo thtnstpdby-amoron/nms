@@ -3,8 +3,8 @@
 // (/api/ftth/olts/:id/live). Tested in test/ftth/model.test.mjs.
 //
 // Rules:
-//  - an ONU belongs to an ODP only through onus.odp_id (operator-confirmed);
-//    nothing is inferred from PON or ONU numbers;
+//  - an ONU belongs to an ODP through onus.odp_id or through its client's ODP
+//    (the server sends both as links); nothing is inferred from PON or ONU numbers;
 //  - ODPs are passive: their colour is never a "status". The badge on the
 //    marker is derived from the ONUs linked to it and labelled as such;
 //  - when the poll data is not fresh every ONU is "unknown" (grey), and the
@@ -20,9 +20,12 @@ export const HEALTH = {
 // Edit controls (Move marker / Set location) are shown only when the local
 // role AND the server's answer both allow topology edits. The server checks
 // again on PATCH /api/topology/odps/:id in any case.
-const EDIT_ROLES = new Set(['admin', 'SA(HAL)', 'lead-technician']);
+const EDIT_ROLES = new Set(['SA(HAL)', 'lead-technician']);
 export function editAllowed(user, serverCanEdit) {
     return EDIT_ROLES.has(user?.role) && serverCanEdit === true;
+}
+export function customerEditAllowed(user, serverCanEdit) {
+    return (EDIT_ROLES.has(user?.role) || user?.role === 'admin') && serverCanEdit === true;
 }
 
 export const HEALTH_ORDER = ['down', 'warning', 'unknown', 'online'];
@@ -105,7 +108,19 @@ export function buildModel(map, live) {
         .map(o => ({ ...o, odpId: null, inPoll: true }))
         .sort((a, b) => String(a.index).localeCompare(String(b.index), undefined, { numeric: true }));
 
-    // Statistics
+    return {
+        olt: map?.olt ?? null,
+        canEdit: !!map?.canEdit,
+        areas: map?.areas ?? [],
+        link: live?.link ?? { status: 'unknown', fresh: false, reason: 'No live data yet.', lastSeen: null },
+        fresh,
+        odps,
+        unlinkedOnus,
+        summary: summarize(odps, liveOnus, unlinkedOnus)
+    };
+}
+
+function summarize(odps, liveOnus, unlinkedOnus) {
     const onuCounts = emptyCounts();
     for (const o of liveOnus) {
         onuCounts.total++;
@@ -114,7 +129,7 @@ export function buildModel(map, live) {
     const withCapacity = odps.filter(o => o.utilization != null);
     const portsCapacity = withCapacity.reduce((s, o) => s + o.splitterPorts, 0);
     const portsUsed = withCapacity.reduce((s, o) => s + o.used, 0);
-    const summary = {
+    return {
         odpTotal: odps.length,
         odpWithCoords: odps.filter(o => o.coordState === 'ok').length,
         odpMissingCoords: odps.filter(o => o.coordState === 'missing').length,
@@ -130,16 +145,35 @@ export function buildModel(map, live) {
         portsCapacity,
         portsUtilization: portsCapacity ? Math.round((portsUsed / portsCapacity) * 100) : null
     };
+}
 
+// The networks of several OLTs as one model. map: { olts, areas, odps, links }
+// with an oltId in every row; live: { olts: [{ oltId, link, onus }] }.
+// ONU numbers repeat between OLTs, so an ONU is found by its key.
+export const onuKey = (oltId, index) => `${oltId}|${index}`;
+export function buildNetworkModel(map, live) {
+    const byOlt = (rows) => {
+        const out = new Map();
+        for (const r of rows ?? []) { if (!out.has(r.oltId)) out.set(r.oltId, []); out.get(r.oltId).push(r); }
+        return (id) => out.get(id) ?? [];
+    };
+    const [areas, odps, links] = [byOlt(map.areas), byOlt(map.odps), byOlt(map.links)];
+    const snaps = new Map((live?.olts ?? []).map(l => [l.oltId, l]));
+    const parts = (map.olts ?? []).map(olt => {
+        const m = buildModel({ olt, canEdit: map.canEdit, areas: areas(olt.id), odps: odps(olt.id), links: links(olt.id) }, snaps.get(olt.id));
+        const mark = (o) => Object.assign(o, { oltId: olt.id, key: onuKey(olt.id, o.index), fresh: m.fresh });
+        m.unlinkedOnus.forEach(mark);
+        for (const odp of m.odps) { odp.fresh = m.fresh; odp.link = m.link; odp.onus.forEach(mark); }
+        return m;
+    });
+    const all = (key) => parts.flatMap(m => m[key]);
+    const [allOdps, unlinked] = [all('odps'), all('unlinkedOnus')];
+    const stale = parts.filter(m => !m.fresh);
     return {
-        olt: map?.olt ?? null,
-        canEdit: !!map?.canEdit,
-        areas: map?.areas ?? [],
-        link: live?.link ?? { status: 'unknown', fresh: false, reason: 'No live data yet.', lastSeen: null },
-        fresh,
-        odps,
-        unlinkedOnus,
-        summary
+        olts: map.olts ?? [], canEdit: !!map.canEdit, areas: map.areas ?? [], odps: allOdps, unlinkedOnus: unlinked,
+        fresh: !parts.length || stale.length < parts.length,
+        stale: stale.map(m => ({ name: m.olt.name, reason: m.link.reason, lastSeen: m.link.lastSeen })),
+        summary: summarize(allOdps, [...allOdps.flatMap(o => o.onus.filter(u => u.inPoll)), ...unlinked], unlinked)
     };
 }
 
@@ -158,7 +192,7 @@ export function search(model, query, limit = 50) {
     }
     const onuHit = (onu, odp) => {
         if ([onu.name, onu.description, onu.serial, onu.index, onu.ponLabel].some(v => norm(v).includes(q))) {
-            hits.push({ kind: 'onu', id: onu.index, label: onu.name || onu.index, sub: odp ? `ODP ${odp.name}` : 'Not linked to an ODP', onu, odp: odp ?? null });
+            hits.push({ kind: 'onu', id: onu.key ?? onu.index, label: onu.name || onu.index, sub: odp ? `ODP ${odp.name}` : 'Not linked to an ODP', onu, odp: odp ?? null });
         }
     };
     for (const odp of model.odps) for (const onu of odp.onus) onuHit(onu, odp);

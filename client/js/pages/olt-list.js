@@ -4,7 +4,7 @@
 
 import { store } from '../core/store.js';
 import { runOltDelete } from '../components/oltDelete.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { openAddOltWindow, requestEditOlt } from '../components/oltCards.js';
 import { openDeviceNotificationsWindow } from '../components/deviceNotifications.js';
 import { openPingWindow } from '../components/pingTool.js';
@@ -17,7 +17,7 @@ import {
 const VIEW_KEY = 'nms-olt-list-view';
 
 export function renderOltListPage({ appView }) {
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
     let view = { q: '', status: 'all', area: 'all', sort: 'name', dir: 1 };
     try { view = { ...view, ...JSON.parse(sessionStorage.getItem(VIEW_KEY) || '{}') }; } catch { /* ignore */ }
     const save = () => { try { sessionStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch { /* ignore */ } };

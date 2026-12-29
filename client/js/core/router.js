@@ -17,17 +17,21 @@ import { initializePushNotifications } from './push.js';
 import { renderActivityLogPage } from '../pages/activity-log.js';
 import { renderBackupPage } from '../pages/backup.js';
 import { store } from './store.js';
+import { hasOltAccess, hasRouterAccess, canSeeAlerts, canSeeCustomers, canSeeJobs, canManagePlans, isSuperAdmin } from '../utils/roles.js';
 import { renderOltPonParametersPage } from '../pages/olt-pon-parameters.js';
 import { renderPonGridPage } from '../pages/pon-grid.js';
 import { renderOltListPage } from '../pages/olt-list.js';
-import { renderMapEntryPage } from '../pages/map-entry.js';
 import { renderServicePlansPage } from '../pages/service-plans.js';
 import { renderJobsPage } from '../pages/jobs.js';
+import { renderJobPage } from '../pages/job.js';
+import { renderClientsPage } from '../pages/clients.js';
+import { renderClientPage } from '../pages/client.js';
+import { renderHomePage } from '../pages/home.js';
 import { renderAndroidAppPage } from '../pages/android-app.js';
 import { renderRoutersPage } from '../pages/routers.js';
 import { renderNotificationsPage } from '../pages/notifications.js';
 import { mountShell, updateShell } from './shell.js';
-import { icon, esc } from '../utils/ui.js';
+import { icon, esc, emptyState } from '../utils/ui.js';
 
 const routes = {
     '#/router-details': renderRouterDetailsPage,
@@ -40,13 +44,29 @@ const routes = {
     '#/activity-log': renderActivityLogPage,
     '#/backup': renderBackupPage,
     '#/olts': renderOltListPage,
-    '#/map': renderMapEntryPage,
+    '#/map': renderMapPage,
+    '#/clients': renderClientsPage,
+    '#/client': renderClientPage,
+    '#/job': renderJobPage,
     '#/plans': renderServicePlansPage,
     '#/jobs': renderJobsPage,
     '#/app': renderAndroidAppPage,
     '#/routers': renderRoutersPage,
     '#/notifications': renderNotificationsPage,
 };
+
+// Pages that need more than being signed in. The server refuses the data as
+// well; this only avoids empty pages for an old or typed address.
+const NEEDS = [
+    [/^#\/(olts|olt-details)$/, hasOltAccess],
+    [/^#\/olt\/[^/]+\/(?!map$)/, hasOltAccess],
+    [/^#\/(routers|router-details|pppoe|ip-addresses)$/, hasRouterAccess],
+    [/^#\/notifications$/, canSeeAlerts],
+    [/^#\/clients?$/, canSeeCustomers],
+    [/^#\/jobs?$/, canSeeJobs],
+    [/^#\/plans$/, canManagePlans],
+    [/^#\/(users|areas|backup|activity-log)$/, isSuperAdmin],
+];
 
 const appView = document.getElementById('app-view');
 let currentViewCleanup = null;
@@ -87,6 +107,21 @@ function renderNotFoundPage() {
     return () => {};
 }
 
+// Leaflet is only fetched when the map is opened. Without an OLT the map
+// shows the network of every OLT.
+function renderMapPage({ appView, oltId = null, params = null }) {
+    let cancelled = false, cleanup = null;
+    import('../pages/ftth-map.js').then(({ renderFtthMapPage }) => {
+        if (!cancelled) cleanup = renderFtthMapPage({ appView, oltId, params });
+    }).catch((err) => { if (!cancelled) renderRouteError(err); });
+    return () => { cancelled = true; if (typeof cleanup === 'function') cleanup(); };
+}
+
+function renderNotForYou({ appView }) {
+    appView.innerHTML = `<div class="page"><div class="card">${emptyState({ iconName: 'lock', title: 'Not available for your role', desc: 'Ask a SA(HAL) if you need this page.', actions: '<a class="btn btn-primary" href="#/">Go to dashboard</a>' })}</div></div>`;
+    return () => {};
+}
+
 function handleRouting() {
     if (typeof currentViewCleanup === 'function') {
         try { currentViewCleanup(); } catch (err) { console.error('Page cleanup failed:', err); }
@@ -110,6 +145,11 @@ function routeTo() {
 
     const urlParams = new URLSearchParams(queryString);
     const routerId = urlParams.get('id');
+
+    if (NEEDS.some(([test, allowed]) => test.test(path) && !allowed(store.currentUser))) {
+        currentViewCleanup = renderNotForYou({ appView });
+        return;
+    }
 
     const onuPppoeMatch = path.match(/^#\/olt\/([^/]+)\/onu\/([^/]+)\/pppoe$/);
 
@@ -197,16 +237,7 @@ function routeTo() {
     const ftthMapMatch = path.match(/^#\/olt\/([^/]+)\/map$/);
 
     if (ftthMapMatch) {
-        // Loaded on demand: Leaflet is only fetched when the map is opened.
-        let cancelled = false;
-        let cleanup = null;
-        currentViewCleanup = () => { cancelled = true; if (typeof cleanup === 'function') cleanup(); };
-        import('../pages/ftth-map.js')
-            .then(({ renderFtthMapPage }) => {
-                if (cancelled) return;
-                cleanup = renderFtthMapPage({ appView, oltId: decodeURIComponent(ftthMapMatch[1]) });
-            })
-            .catch((err) => { if (!cancelled) renderRouteError(err); });
+        currentViewCleanup = renderMapPage({ appView, oltId: decodeURIComponent(ftthMapMatch[1]), params: urlParams });
         return;
     }
 
@@ -248,7 +279,7 @@ function routeTo() {
     }
 
     const renderPage = Object.hasOwn(routes, path) ? routes[path]
-        : DASHBOARD_PATHS.has(path) ? renderDashboardPage : renderNotFoundPage;
+        : DASHBOARD_PATHS.has(path) ? (hasOltAccess(store.currentUser) ? renderDashboardPage : renderHomePage) : renderNotFoundPage;
     currentViewCleanup = renderPage({
         appView,
         routerId

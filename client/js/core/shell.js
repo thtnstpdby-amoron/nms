@@ -10,7 +10,8 @@ import { store } from './store.js';
 import { logout } from './auth.js';
 import { getThemePreference, setThemePreference } from './theme.js';
 import { playNotificationSound } from './sound.js';
-import { hasAdminPrivileges, canEditTopology, hasRouterAccess, canManagePlans, canSeeJobs, roleLabel } from '../utils/roles.js';
+import { isSuperAdmin, canEditTopology, hasOltAccess, hasRouterAccess, canSeeAlerts, canSeeCustomers, canManagePlans, canSeeJobs, roleLabel } from '../utils/roles.js';
+import { clientHref, loadClients } from '../components/clients.js';
 import { labelNotificationCategory, formatDowntime } from '../utils/formatters.js';
 import {
     icon, esc, BRAND_MARK, bindDropdown, toast, installTooltips,
@@ -30,7 +31,7 @@ let current = { path: '#/', params: new URLSearchParams(), oltId: null, routerId
 
 /* --------------------------------------------------------------- roles */
 const user = () => store.currentUser;
-const isAdmin = () => hasAdminPrivileges(user());
+const isAdmin = () => isSuperAdmin(user());
 const noRouters = () => !hasRouterAccess(user());
 
 /* ------------------------------------------------------- route parsing */
@@ -137,8 +138,8 @@ const NAV_GROUP_PAGES = {
     'olt-provisioning': ['discovery', 'register', 'olt-details', 'onu-details', 'onu-config'],
     'olt-monitoring': ['pon-grid', 'topology', 'pon-parameters'],
     network: ['routers', ...ROUTER_PAGES],
-    billing: ['plans'],
-    operations: ['notifications', 'jobs', 'activity-log', 'backup'],
+    clients: ['clients', 'client', 'plans'],
+    operations: ['notifications', 'jobs', 'job', 'activity-log', 'backup'],
     system: ['my-account', 'users', 'areas', 'app']
 };
 
@@ -216,6 +217,14 @@ function navHtml() {
             + navItem({ href: '#/map', label: 'FTTH Map', iconName: 'mapPin', active: page === 'map' })
     }));
 
+    if (canSeeCustomers(user())) {
+        groups.push(navSection({
+            key: 'clients', label: 'Clients',
+            body: navItem({ href: '#/clients', label: 'Clients', iconName: 'users', active: page === 'clients' || page === 'client' })
+                + (canManagePlans(user()) ? navItem({ href: '#/plans', label: 'Service Plans', iconName: 'tag', active: page === 'plans' }) : '')
+        }));
+    }
+
     // OLT Devices stays the entry point; the per-OLT pages are split into two
     // sub-groups and Configuration History closes the section.
     let oltItems = navItem({ href: '#/olts', label: 'OLT Devices', iconName: 'olt', active: page === 'olts' });
@@ -234,7 +243,7 @@ function navHtml() {
     } else if ((store.olts || []).length > 1) {
         oltItems += `<div class="nav-sub-hint">Select an OLT to manage ONUs, PON ports and more.</div>`;
     }
-    groups.push(navSection({ key: 'olt', label: 'OLT Management', body: oltItems }));
+    if (hasOltAccess(user())) groups.push(navSection({ key: 'olt', label: 'OLT Management', body: oltItems }));
 
     if (!noRouters()) {
         let netItems = navItem({ href: '#/routers', label: 'Routers', iconName: 'router', active: page === 'routers' });
@@ -246,20 +255,14 @@ function navHtml() {
         groups.push(navSection({ key: 'network', label: 'Network Services', body: netItems }));
     }
 
-    if (canManagePlans(user())) {
-        groups.push(navSection({
-            key: 'billing', label: 'Billing',
-            body: navItem({ href: '#/plans', label: 'Service Plans', iconName: 'tag', active: page === 'plans' })
-        }));
-    }
-
-    const unread = store.unreadCount || 0;
-    groups.push(navSection({
+    const alerts = canSeeAlerts(user());
+    const unread = alerts ? store.unreadCount || 0 : 0;
+    if (alerts || canSeeJobs(user())) groups.push(navSection({
         key: 'operations', label: 'Operations',
         badge: unread, // shown on the header only while the section is closed (CSS)
         body: `
-            ${navItem({ href: '#/notifications', label: 'Notifications', iconName: 'bell', active: page === 'notifications', badge: unread })}
-            ${canSeeJobs(user()) ? navItem({ href: '#/jobs', label: 'Jobs (Beta)', iconName: 'list', active: page === 'jobs' }) : ''}
+            ${alerts ? navItem({ href: '#/notifications', label: 'Alerts', iconName: 'bell', active: page === 'notifications', badge: unread }) : ''}
+            ${canSeeJobs(user()) ? navItem({ href: '#/jobs', label: 'Jobs (Beta)', iconName: 'list', active: page === 'jobs' || page === 'job' }) : ''}
             ${isAdmin() ? navItem({ href: '#/activity-log', label: 'Activity Log', iconName: 'activity', active: page === 'activity-log' }) : ''}
             ${isAdmin() ? navItem({ href: '#/backup', label: 'Backup & Restore', iconName: 'archive', active: page === 'backup' }) : ''}`
     }));
@@ -279,7 +282,7 @@ function navHtml() {
 function renderContextSwitch(olt) {
     const wrap = shellEl.querySelector('.sidebar-context');
     const olts = store.olts || [];
-    if (!olts.length) { wrap.hidden = true; return; }
+    if (!olts.length || !hasOltAccess(user())) { wrap.hidden = true; return; }
     wrap.hidden = false;
     const meta = olt ? deviceStatusMeta(olt.status) : null;
     const html = `
@@ -333,7 +336,7 @@ function crumbs() {
     };
 
     if (p === 'dashboard' || p === '') {
-        list.push({ label: 'Network Overview' });
+        list.push({ label: hasOltAccess(user()) ? 'Network Overview' : 'Overview' });
     } else if (p === 'olts') {
         list.push({ label: 'OLT Management', href: '#/olts', hideMobile: true }, { label: 'OLT Devices' });
     } else if (current.oltId) {
@@ -351,14 +354,17 @@ function crumbs() {
         if (p === 'olt-details') list.push({ label: 'ONU Management' });
     } else if (p === 'routers') {
         list.push({ label: 'Network Services', hideMobile: true }, { label: 'Routers' });
+    } else if (p === 'client' || p === 'job') {
+        list.push(p === 'client' ? { label: 'Clients', href: '#/clients' } : { label: 'Jobs', href: '#/jobs' });
+        list.push({ label: current.title ?? (p === 'client' ? 'Client' : 'Job') });
     } else if (current.routerId) {
         list.push({ label: 'Routers', href: '#/routers', hideMobile: true });
         list.push({ label: router?.name ?? 'Router', href: `#/router-details?id=${encodeURIComponent(current.routerId)}` });
         list.push({ label: { 'router-details': 'Interfaces', pppoe: 'PPPoE', 'ip-addresses': 'IP Addresses' }[p] });
     } else {
         const LABELS = {
-            map: ['Overview', 'FTTH Map'], plans: ['Billing', 'Service Plans'], jobs: ['Operations', 'Jobs'], app: ['System', 'Android App'],
-            notifications: ['Operations', 'Notifications'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'],
+            map: ['Overview', 'FTTH Map'], clients: ['', 'Clients'], plans: ['Clients', 'Service Plans'], jobs: ['Operations', 'Jobs'], app: ['System', 'Android App'],
+            notifications: ['Operations', 'Alerts'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'],
             'my-account': ['System', 'My Account'], users: ['System', 'User Management'], areas: ['System', 'Areas']
         };
         const [section, label] = LABELS[p] ?? ['', 'Page'];
@@ -373,6 +379,12 @@ function crumbs() {
         if (last) return `${sep}<span class="crumb-current ${cls}" aria-current="page">${esc(c.label)}</span>`;
         return c.href ? `${sep}<a class="${cls}" href="${c.href}">${esc(c.label)}</a>` : `${sep}<span class="${cls}">${esc(c.label)}</span>`;
     }).join('');
+}
+
+/** The name of what a detail page shows, once it is loaded. */
+export function setPageTitle(title) {
+    current.title = title;
+    if (shellEl) renderCrumbs();
 }
 
 function renderCrumbs() {
@@ -409,8 +421,8 @@ function renderConn() {
 }
 
 /* ------------------------------------------------------- notifications */
-const CAT_TONE = { ONU_OFFLINE: 'danger', OLT_DISCONNECT: 'danger', ROUTER_DISCONNECT: 'danger', PPPOE_DISCONNECT: 'warning' };
-const CAT_ICON = { ONU_OFFLINE: 'onu', OLT_DISCONNECT: 'olt', ROUTER_DISCONNECT: 'router', PPPOE_DISCONNECT: 'userX' };
+const CAT_TONE = { ONU_WEAK_SIGNAL: 'warning', ONU_OFFLINE: 'danger', OLT_DISCONNECT: 'danger', ROUTER_DISCONNECT: 'danger', PPPOE_DISCONNECT: 'warning' };
+const CAT_ICON = { ONU_WEAK_SIGNAL: 'signal', ONU_OFFLINE: 'onu', OLT_DISCONNECT: 'olt', ROUTER_DISCONNECT: 'router', PPPOE_DISCONNECT: 'userX' };
 
 export function notificationItemHtml(n, { asButton = true } = {}) {
     const resolved = !!n.resolved_at;
@@ -425,7 +437,7 @@ export function notificationItemHtml(n, { asButton = true } = {}) {
                     ${resolved ? '<span class="badge badge-success badge-sm">Resolved</span>' : ''}
                 </span>
                 <span class="notif-msg">${esc(n.message)}</span>
-                ${resolved ? `<span class="notif-resolved">Back online${downtime ? ` · down for ${esc(downtime)}` : ''}</span>` : ''}
+                ${resolved ? `<span class="notif-resolved">${n.category === 'ONU_WEAK_SIGNAL' ? 'Signal is good again' : 'Back online'}${downtime ? ` · ${n.category === 'ONU_WEAK_SIGNAL' ? 'weak' : 'down'} for ${esc(downtime)}` : ''}</span>` : ''}
                 <span class="notif-meta">
                     <span title="${esc(new Date(n.occurred_at || n.created_at).toLocaleString())}">${esc(fmtRelative(n.occurred_at || n.created_at))}</span>
                     ${n.device_name ? `<span>· ${esc(n.device_name)}</span>` : ''}
@@ -478,7 +490,7 @@ function renderNotifPanel() {
     const items = store.notifications || [];
     const html = items.length
         ? items.map(n => notificationItemHtml(n)).join('')
-        : `<div class="empty-state-block" style="padding:32px 16px;"><div class="empty-icon">${icon('bell', { size: 20 })}</div><div class="empty-title">You're all caught up</div><div class="empty-desc">Device alerts such as ONU offline, OLT and router disconnects appear here.</div></div>`;
+        : `<div class="empty-state-block" style="padding:32px 16px;"><div class="empty-icon">${icon('bell', { size: 20 })}</div><div class="empty-title">You're all caught up</div><div class="empty-desc">Disconnected routers, OLTs and client devices, and weak signals, appear here.</div></div>`;
     if (list._last !== html) { list._last = html; list.innerHTML = html; }
     renderMarkAllButton(shellEl.querySelector('[data-role="mark-all"]'));
 }
@@ -502,9 +514,10 @@ function paletteEntries(query) {
     const pages = [
         { label: 'Dashboard', href: '#/', icon: 'dashboard' },
         { label: 'FTTH Map', href: '#/map', icon: 'mapPin' },
-        { label: 'OLT Devices', href: '#/olts', icon: 'olt' },
+        ...(canSeeCustomers(user()) ? [{ label: 'Clients', href: '#/clients', icon: 'users' }] : []),
+        ...(hasOltAccess(user()) ? [{ label: 'OLT Devices', href: '#/olts', icon: 'olt' }] : []),
         ...(!noRouters() ? [{ label: 'Routers', href: '#/routers', icon: 'router' }] : []),
-        { label: 'Notifications', href: '#/notifications', icon: 'bell' },
+        ...(canSeeAlerts(user()) ? [{ label: 'Alerts', href: '#/notifications', icon: 'bell' }] : []),
         ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'Areas', href: '#/areas', icon: 'mapPin' }] : []),
         ...(canManagePlans(user()) ? [{ label: 'Service Plans', href: '#/plans', icon: 'tag' }] : []),
         ...(canSeeJobs(user()) ? [{ label: 'Jobs', href: '#/jobs', icon: 'list' }] : []),
@@ -512,6 +525,12 @@ function paletteEntries(query) {
         { label: 'My Account', href: '#/my-account', icon: 'user' }
     ].filter(p => match(p.label)).map(p => ({ ...p, sub: 'Page' }));
     if (pages.length) groups.push(['Pages', pages]);
+
+    if (q.length >= 2) {
+        const people = paletteClients.filter(c => match(c.name, c.code, c.phone, c.address, c.pppoeUsername)).slice(0, 8)
+            .map(c => ({ label: c.name, sub: [c.code, c.address].filter(Boolean).join(' · '), href: clientHref(c.id), icon: 'user' }));
+        if (people.length) groups.push(['Clients', people]);
+    }
 
     const olts = (store.olts || []).filter(o => match(o.name, o.ip, o.area)).slice(0, 8)
         .map(o => ({ label: o.name, sub: `${o.ip} · ${deviceStatusMeta(o.status).label}${o.area ? ` · ${o.area}` : ''}`, href: oltHref(o.id, 'details'), icon: 'olt' }));
@@ -546,6 +565,7 @@ function paletteEntries(query) {
     return groups;
 }
 
+let paletteClients = [];
 function openPalette() {
     if (document.querySelector('.palette-overlay')) return;
     // Make sure ONU lists are available for searching (cached per OLT).
@@ -605,6 +625,7 @@ function openPalette() {
     const refresh = () => { if (overlay.isConnected) draw(); else store.unsubscribe(refresh); };
     store.subscribe(refresh);
     draw();
+    if (canSeeCustomers(user())) loadClients().then(d => { paletteClients = d.customers; refresh(); }).catch(() => {});
     input.focus();
 }
 
@@ -644,17 +665,17 @@ export function mountShell() {
                         ${icon('search')}<span>Search…</span><kbd>Ctrl K</kbd>
                     </button>
                     <span class="conn-indicator" role="status"></span>
-                    <div class="dropdown">
-                        <button type="button" class="icon-btn" data-role="bell" aria-label="Notifications" aria-expanded="false" data-tip="Notifications">
+                    <div class="dropdown" ${canSeeAlerts(u) ? '' : 'hidden'}>
+                        <button type="button" class="icon-btn" data-role="bell" aria-label="Alerts" aria-expanded="false" data-tip="Alerts">
                             ${icon('bell')}<span class="dot-badge" data-role="bell-badge" hidden></span>
                         </button>
                         <div class="dropdown-panel notif-panel" data-role="notif-panel" hidden>
                             <div class="notif-panel-header">
-                                <h3>Notifications</h3>
+                                <h3>Alerts</h3>
                                 <button type="button" class="btn btn-ghost btn-sm" data-role="mark-all">${icon('check', { size: 14 })} Mark all as read</button>
                             </div>
                             <div class="notif-panel-list" data-role="notif-list"></div>
-                            <div class="notif-panel-footer"><a class="btn btn-ghost btn-sm" href="#/notifications" data-role="view-all">View all notifications</a></div>
+                            <div class="notif-panel-footer"><a class="btn btn-ghost btn-sm" href="#/notifications" data-role="view-all">View all alerts</a></div>
                         </div>
                     </div>
                     <div class="dropdown">

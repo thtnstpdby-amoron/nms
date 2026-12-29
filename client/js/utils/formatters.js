@@ -75,7 +75,8 @@ export function getStatusColor(status) {
 
 const NOTIFICATION_CATEGORY_LABEL = {
     PPPOE_DISCONNECT: 'PPPoE Disconnect',
-    ONU_OFFLINE: 'ONU Offline',
+    ONU_OFFLINE: 'Client device offline',
+    ONU_WEAK_SIGNAL: 'Weak signal',
     ROUTER_DISCONNECT: 'Router Disconnected',
     OLT_DISCONNECT: 'OLT Disconnected',
 };
@@ -103,6 +104,11 @@ const NOTIFICATION_CATEGORY_META = {
             <line x1="17" y1="4" x2="17" y2="9"></line>
             <line x1="2" y1="20" x2="22" y2="20"></line>
         </svg>`,
+    },
+
+    ONU_WEAK_SIGNAL: {
+        color: 'var(--status-warn)',
+        icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/></svg>',
     },
 
     ROUTER_DISCONNECT: {

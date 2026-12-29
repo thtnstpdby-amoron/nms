@@ -32,7 +32,7 @@ class ScreensTest {
         {"id":"1","name":"OLT-A","ip":"10.0.0.1","area":"North","vendorProfile":"zte300","status":"connected","summary":{"totalOnus":3,"onlineOnus":2,"offlineOnus":1,"unknownOnus":0,"weakSignalOnus":1}},
         {"id":"2","name":"OLT-B","ip":"10.0.0.2","area":null,"vendorProfile":"cdata","status":"disconnected","summary":null}]}"""
     private val detail = """{"type":"olt-detail","id":"1","data":{"onus":[
-        {"index":"10.1","name":"Customer one","status":"online","rxPowerDbm":-21.5,"serial":"ZTEG0001","ponLabel":"1/1","odpName":"ODP-1","lastOnline":"2026-12-26T10:00:00.000Z","pppoeUsername":"one","pppoeRouterId":"r"},
+        {"index":"10.1","name":"Customer one","customer":{"id":7,"code":"C-7","name":"Budi"},"status":"online","rxPowerDbm":-21.5,"serial":"ZTEG0001","ponLabel":"1/1","odpName":"ODP-1","lastOnline":"2026-12-26T10:00:00.000Z","pppoeUsername":"one","pppoeRouterId":"r"},
         {"index":"10.2","name":"Customer two","status":"online","rxPowerDbm":-28.4,"mac":"AA:BB","ponLabel":"1/10"},
         {"index":"10.3","name":null,"status":"los","rxPowerDbm":null,"serial":"ZTEG0003","ponLabel":"1/2"}]}}"""
     private val routers = """{"type":"router-list","data":[{"id":"r","name":"R1","ip":"10.1.1.1","status":"connected","stats":{"rx":1500000,"tx":10,"cpu":5,"mem":40}}]}"""
@@ -42,7 +42,7 @@ class ScreensTest {
     private fun start(role: String): MainActivity {
         val app = Robolectric.buildActivity(MainActivity::class.java).create().get()
         app.enter(Session("http://127.0.0.1:9", "t", "user", role, listOf("North")))
-        app.live!!.receive(olts)
+        if (Roles.hasOltAccess(role)) app.live!!.receive(olts)
         if (Roles.canSeeRouters(role)) app.live!!.receive(routers)
         return app
     }
@@ -79,42 +79,91 @@ class ScreensTest {
         assertTrue(texts(app).containsAll(listOf("NMS", "Server address", "Sign in")))
     }
 
-    @Test fun technicianSeesNoRoutersAndNoAdministration() {
+    @Test fun technicianSeesOnlyClientsJobsAndTheMap() {
         val app = start(Roles.TECHNICIAN)
-        assertFalse(texts(app).any { it.contains("Router") })
-        app.select(Tab.ROUTERS)
-        assertFalse(texts(app).any { it.contains("Router") })
-        app.select(Tab.MORE)
+        fun clean() = texts(app).none { it.contains("Router") || it.contains("OLT") }
+        assertTrue(texts(app).toString(), clean())
+        assertFalse(page(app).any { it.contentDescription?.startsWith("Alerts") == true })
+        for (tab in listOf(Tab.JOBS, Tab.CLIENTS, Tab.MORE)) { app.select(tab); assertTrue(texts(app).toString(), clean()) }
         assertTrue(texts(app).containsAll(listOf("Technician", "North")))
-        assertFalse(texts(app).any { it in listOf("Administration", "Activity log", "Users", "Backup & Restore") })
+        assertFalse(texts(app).any { it in listOf("Administration", "Activity log", "Users", "Backup & Restore", "Topology", "Service plans") })
+    }
+
+    @Test fun leadTechnicianLooksAtDevicesAndAsksForJobs() {
+        val app = start(Roles.LEAD_TECHNICIAN)
         app.push(OltScreen(app, "1", "OLT-A"))
-        assertTrue(texts(app).containsAll(listOf("ONU", "FTTH map")))
-        assertFalse(texts(app).any { it in listOf("Topology", "PON ports", "Register ONU", "Profiles & VLAN") })
+        assertTrue(texts(app).containsAll(listOf("ONU", "FTTH map", "Topology")))
+        assertFalse(texts(app).any { it in listOf("PON ports", "Register ONU", "Profiles & VLAN") })
         tap(app, "Actions")
         assertEquals(listOf("Ping"), menu())
         app.live!!.receive(detail)
         app.push(OnuScreen(app, "1", "10.1", "Customer one"))
         assertFalse("Speed now" in texts(app))
         tap(app, "Actions")
-        assertEquals(listOf("Open the web page"), menu())
+        assertEquals(listOf("Open the web page", "Request a job", "Choose the ODP"), menu())
+        app.back(2)
+        app.select(Tab.OLTS)
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Connected", "Not connected", "1")))
     }
 
-    @Test fun theMapHasItsOwnTab() {
-        val app = start(Roles.TECHNICIAN)
-        tap(app, "Map")
-        assertTrue(texts(app).containsAll(listOf("FTTH map", "OLT-A")))
-        tap(app, "OLT-A")
-        assertEquals(listOf("OLT-A", "OLT-B"), menu())
-        pick("OLT-B")
-        app.select(Tab.HOME)
+    private val network get() = Network(JSONObject("""{"canEdit":true,"canEditCustomers":true,"olts":[{"id":"1","name":"OLT-A"},{"id":"2","name":"OLT-B"}],"areas":[{"id":1,"oltId":"1","name":"North"}],"otbs":[{"id":4,"oltId":"1","name":"OTB-1"}],
+        "odcs":[{"id":3,"oltId":"1","name":"ODC-1","otbId":4}],"odps":[{"id":1,"oltId":"1","name":"ODP-1","areaId":1,"areaName":"North","odcId":3,"latitude":-6.2,"longitude":106.8,"splitterPorts":8,"usedPorts":2},{"id":2,"oltId":"2","name":"ODP-2","areaName":"South"}],
+        "links":[{"oltId":"1","onuIndex":"a","odpId":1},{"oltId":"1","onuIndex":"b","odpId":1},{"oltId":"2","onuIndex":"a","odpId":2}],"customers":[{"id":7,"oltId":"1","name":"Budi","onuIndex":"b","odpId":1,"latitude":-6.2001,"longitude":106.8}]}"""), JSONObject("""{"olts":[{"oltId":"1","link":{"fresh":true},"onus":[{"index":"a","health":"online"},{"index":"b","health":"down"}]},{"oltId":"2","link":{"fresh":false},"onus":[]}]}"""))
+
+    @Test fun theMapShowsAllOltsWithADrawer() {
+        val app = start(Roles.LEAD_TECHNICIAN)
         app.select(Tab.MAP)
-        assertTrue("OLT-B" in texts(app))                 // the map that was shown last
-        app.live!!.receive("""{"type":"olt-list","data":[]}""")
-        app.select(Tab.MAP)
-        assertTrue("Each map belongs to an OLT. Add an OLT first." in texts(app))
-        app.live!!.receive(olts)
+        app.top!!.give("network", network)
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("All OLTs", "Only problems", "Network", "1 Client · 2 ODP · 1 ODC · 1 OTB", "ODP-1", "ODP-2", "Topology of all OLTs", "Not reported lately, states unknown: OLT-B")))
+        tap(app, "Only problems")
+        assertFalse("ODP-2" in texts(app))
+        tap(app, "ODP-1")
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue("OLT-B" in texts(app))
+        val d = texts(app)
+        assertTrue(d.toString(), d.containsAll(listOf("Comes from", "ODC-1", "Connected here", "Budi", "2 of 8 ports used", "Go there", "Move")))
+        tap(app, "Close")
+        assertTrue("Network" in texts(app))
+        tap(app, "Topology")
+        app.top!!.give("all", network)
+        assertTrue(texts(app).toString(), "ODP-1" in texts(app))
+        tap(app, "By cable (OTB, ODC, ODP)")
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("OTB-1 › ODC-1", "ODP-1", "ODP-2")))
+    }
+
+    @Test fun theDrawerOpensInSteps() {
+        val app = start(Roles.TECHNICIAN)
+        val sheet = Sheet(app.ui)
+        sheet.show(app.ui.text("head", 14f), app.ui.text("body", 14f))
+        sheet.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY))
+        sheet.layout(0, 0, 400, 1000)
+        assertTrue("only the head shows", sheet.translationY > 800f && sheet.translationY < 1000f)
+        sheet.go(Sheet.At.HALF)
+        assertEquals(480, sheet.covers)
+        val grip = everything(sheet).first { it.contentDescription == "Open the panel" }
+        grip.performClick()
+        assertEquals(Sheet.At.HIGH, sheet.at)
+        grip.performClick()
+        assertEquals(Sheet.At.LOW, sheet.at)
+    }
+
+    @Test fun aPinChoosesThePlace() {
+        assertEquals(-6.2 to 106.8, placeOf(" -6.2, 106.8 "))
+        assertNull(placeOf("hello"))
+        assertNull(placeOf("95, 10"))
+        val app = start(Roles.LEAD_TECHNICIAN)
+        var got: Pair<Double, Double>? = null
+        app.push(PickPlaceScreen(app, -6.25 to 106.75) { a, b -> got = a to b })
+        app.top!!.update()
+        tap(app, "Use this place")
+        assertEquals(-6.25, got!!.first, 1e-5)
+        assertEquals(106.75, got!!.second, 1e-5)
+        page(app).filterIsInstance<EditText>().first().setText("-7.1, 110.4")
+        tap(app, "Use this place")
+        assertEquals(-7.1, got!!.first, 1e-5)
+        assertEquals(110.4, got!!.second, 1e-5)
+        app.push(FormScreen(app, "x", listOf(Field("place", "Place", Kind.PLACE))) { })
+        assertTrue(texts(app).toString(), "Choose on the map…" in texts(app))
     }
 
     /** Puts an answer of the server into a page. */
@@ -124,56 +173,94 @@ class ScreensTest {
         update()
     }
 
-    @Test fun technicianHomeShowsProblemsAndJobsFirst() {
+    private fun job(more: String = "") = JSONObject("""{"id":1,"title":"Fix fibre","description":"Look at the splice","status":"assigned","priority":"urgent","dueOn":"2020-01-01","creator":"boss","customer":"Budi","customerId":7,"members":[{"id":2,"username":"user"},{"id":3,"username":"joko"}],"delay":null,"canWork":true,"canManage":false$more}""")
+    private val budi = """{"id":7,"name":"Budi","code":"C-7","phone":"0812345678","address":"Jl. Mawar 1","area":"North","odp":"ODP-1","odpPort":"3","dueOn":"2020-01-31","serviceStatus":"active","plan":{"id":1,"name":"Home 20","price":200000,"currency":"IDR","downloadMbps":20,"uploadMbps":null},"device":{"state":"los","rxPowerDbm":null,"serial":"ZTEG7"}}"""
+    private val siti = """{"id":8,"name":"Siti","code":"C-8","area":"South","odp":"Mawar","serviceStatus":"active","plan":null,"device":{"state":"online","rxPowerDbm":-20.1}}"""
+    private fun clients(edit: Boolean, bill: Boolean) = JSONObject("""{"customers":[$budi,$siti],"canEdit":$edit,"canBill":$bill,"devicesWithoutClient":2,"currency":"IDR"}""")
+
+    @Test fun technicianHomeShowsOwnJobsFirst() {
         val app = start(Roles.TECHNICIAN)
-        val job = JSONObject("""{"id":1,"title":"Fix fibre","status":"assigned","priority":"urgent","dueOn":"2020-01-01","creator":"boss","assignee":"user","onuName":"Budi","oltId":"1","onuIndex":"10.1","canWork":true,"canManage":false}""")
-        app.top!!.give("problems", JSONObject("""{"olts":[{"id":"2","name":"OLT-B","reason":"x"}],"counts":{"los":1,"weak":1,"offline":0,"power":0},"onus":[
-            {"kind":"los","oltId":"1","oltName":"OLT-A","index":"10.3","name":"ZTEG0003","pon":"1/2","rxPowerDbm":null,"since":null,"odp":"ODP-7"},
-            {"kind":"weak","oltId":"1","oltName":"OLT-A","index":"10.2","name":"Customer two","pon":"1/10","rxPowerDbm":-28.4,"since":null,"odp":null}]}"""))
-        app.top!!.give("jobs", listOf(job))
+        app.top!!.give("clients", clients(false, false))
+        app.top!!.give("jobs", listOf(job()))
         val t = texts(app)
-        assertTrue(t.toString(), t.containsAll(listOf("My jobs", "Beta", "Fix fibre", "Problems now", "OLT-A · PON 1/2 · ODP-7", "-28.4 dBm", "OLT-B does not answer. Its ONUs are not known.")))
-        assertTrue(t.indexOf("Fix fibre") < t.indexOf("ZTEG0003") && t.indexOf("ZTEG0003") < t.lastIndexOf("OLT-A"))
-        assertTrue("Urgent · Budi · Late: 2020-01-01" in t)
+        assertTrue(t.toString(), t.containsAll(listOf("My jobs", "Beta", "Fix fibre", "Clients with a problem", "C-7 · ODP-1:3 · Jl. Mawar 1")))
+        assertTrue(t.indexOf("Fix fibre") < t.indexOf("Clients"))
+        assertTrue(t.toString(), t.any { it.startsWith("Budi · user, joko · Urgent · Late: ") })
         tap(app, "Fix fibre")
-        assertTrue(texts(app).containsAll(listOf("Start", "Finish", "Open the ONU", "From boss")))
+        app.top!!.give("data", JSONObject().put("job", job()).put("client", JSONObject(budi)).put("files", org.json.JSONArray()))
+        val d = texts(app)
+        assertTrue(d.toString(), d.containsAll(listOf("Look at the splice", "Start", "Finish", "Another day", "Camera", "Gallery", "Call", "WhatsApp", "Jl. Mawar 1", "0812345678", "user, joko")))
         assertFalse(page(app).any { it.contentDescription == "Actions" })
+        tap(app, "Another day")
+        assertTrue(texts(app).toString(), texts(app).any { it.startsWith("New day") })
+        app.back()
         tap(app, "Finish")
-        assertTrue("What was done" in texts(app))
-        app.select(Tab.HOME)
-        assertFalse("Customers (ONU)" in texts(app))
-        assertTrue("Customers (ONU)" in texts(start(Roles.ADMIN)))
+        assertTrue(texts(app).any { it.startsWith("Report: what was wrong") })
     }
 
-    @Test fun servicePlansFollowTheRole() {
-        val withPlan = detail.replace("\"name\":\"Customer one\",", "\"name\":\"Customer one\",\"servicePlan\":{\"id\":1,\"name\":\"Home 20\",\"price\":200000,\"currency\":\"IDR\",\"downloadMbps\":20,\"uploadMbps\":null},")
-        for (role in listOf(Roles.TECHNICIAN, Roles.LEAD_TECHNICIAN, Roles.BILLING, Roles.ADMIN, Roles.VIEWER)) {
+    @Test fun superAdminAnswersRequestsAndDelays() {
+        val app = start(Roles.SUPER_ADMIN)
+        app.push(JobScreen(app, 1, "Fix fibre"))
+        fun give(j: JSONObject) = app.top!!.give("data", JSONObject().put("job", j).put("client", JSONObject(budi)).put("files", org.json.JSONArray()))
+        give(job().put("canWork", false).put("canManage", true).put("delay", JSONObject("""{"to":"2030-01-02","reason":"Rain","by":"user"}""")))
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Refuse", "Accept")) && texts(app).any { it.contains("Rain") })
+        assertFalse("Camera" in texts(app))
+        give(job().put("canWork", false).put("canManage", true).put("status", "requested"))
+        assertTrue("Approve…" in texts(app))
+        tap(app, "Approve…")
+        assertTrue(texts(app).toString(), listOf("Approve the request", "Who does it (one or more)", "Client: Budi").all { x -> texts(app).any { it.startsWith(x) } })
+    }
+
+    @Test fun leadHomeShowsProblems() {
+        val app = start(Roles.LEAD_TECHNICIAN)
+        app.top!!.give("problems", JSONObject("""{"olts":[{"id":"2","name":"OLT-B","reason":"x"}],"counts":{"los":1,"weak":1,"offline":0,"power":0},"onus":[
+            {"kind":"los","oltId":"1","oltName":"OLT-A","index":"10.3","name":"ZTEG0003","pon":"1/2","rxPowerDbm":null,"since":null,"odp":"ODP-7","customer":"Budi","customerId":7},
+            {"kind":"weak","oltId":"1","oltName":"OLT-A","index":"10.2","name":"Customer two","pon":"1/10","rxPowerDbm":-28.4,"since":null,"odp":null}]}"""))
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("+ Request a job", "Problems now", "Budi", "ODP-7 · OLT-A · PON 1/2", "OLT-A · PON 1/10 · no client", "-28.4 dBm", "OLT-B does not answer. Its ONUs are not known.")))
+        assertFalse("Client devices (ONU)" in t)
+        assertTrue("Client devices (ONU)" in texts(start(Roles.SUPER_ADMIN)))
+    }
+
+    @Test fun clientsAreGroupedAndEditedByTheRole() {
+        for (role in listOf(Roles.TECHNICIAN, Roles.ADMIN)) {
             val app = start(role)
-            app.live!!.receive(withPlan)
-            app.push(OnuScreen(app, "1", "10.1", "Customer one"))
+            val admin = role == Roles.ADMIN
+            app.select(Tab.CLIENTS)
+            app.top!!.give("data", clients(admin, admin))
             val t = texts(app)
-            assertEquals(role, role != Roles.VIEWER, "Home 20" in t && "20 / – Mbps" in t && t.any { it.matches(Regex("Rp ?200\\.000")) })
+            assertTrue(t.toString(), t.containsAll(listOf("Budi", "Siti", "Groups: Area")) && t.any { it.equals("North · 1", true) })
+            assertEquals(admin, page(app).any { it.contentDescription == "Add client" })
+            assertEquals(admin, page(app).any { it.contentDescription == "Change several clients" })
+            assertEquals(admin, "2 devices have no client: add them" in t)
+            tap(app, "Groups: Area")
+            assertEquals(listOf("Area", "ODP", "Plan", "Device state", "Service", "No groups"), menu())
+            pick("ODP")
+            assertTrue(texts(app).toString(), texts(app).any { it.equals("ODP-1 · 1", true) } && texts(app).any { it.equals("ODP Mawar · 1", true) })
+            page(app).filterIsInstance<EditText>().first().setText("mawar 1")
+            assertFalse("Siti" in texts(app))
+            tap(app, "Budi")
+            app.top!!.give("data", JSONObject("""{"customer":$budi,"canEdit":$admin,"canBill":$admin}"""))
+            assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Home 20", "20 / – Mbps", "RX power", "ZTEG7", "No light (LOS)")))
+            assertEquals(admin, "Change…" in texts(app))
             tap(app, "Actions")
-            assertEquals(role, role in listOf(Roles.BILLING, Roles.ADMIN), "Set the service plan" in menu())
-            assertEquals(role, role in listOf(Roles.LEAD_TECHNICIAN, Roles.ADMIN), "New job" in menu())
+            assertEquals(if (admin) listOf("Edit", "Delete") else listOf("Refresh"), menu())
         }
     }
 
-    @Test fun planForManyOnus() {
-        val app = start(Roles.BILLING)
-        app.select(Tab.MORE)
-        assertFalse("Jobs" in texts(app))
-        tap(app, "Service plans")
-        app.push(PlanOnusScreen(app))
-        val screen = app.top!!
-        screen.give("data", JSONObject("""{"onus":[{"oltId":"1","oltName":"OLT-A","index":"1","name":"Budi","pppoeUsername":"budi","router":"R1","plan":{"id":1,"name":"Home","price":1000,"currency":"IDR"}},{"oltId":"1","oltName":"OLT-A","index":"2","name":"Siti","plan":null},{"oltId":"2","oltName":"OLT-B","index":"2","name":"Joko","plan":null}]}"""))
-        assertTrue(texts(app).containsAll(listOf("Budi", "Siti", "Joko", "OLT-A · budi · R1")))
-        tap(app, "Without a plan")
-        assertFalse("Budi" in texts(app))
+    @Test fun manyClientsAreChangedAtOnce() {
+        val app = start(Roles.ADMIN)
+        assertTrue(texts(app).none { it.contains("OLT") || it.contains("Router") })
+        app.top!!.give("clients", clients(true, true))
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Total per month", "Overdue", "Without a plan")))
+        app.select(Tab.CLIENTS)
+        app.top!!.give("data", clients(true, true))
+        tap(app, "Change several clients")
         tap(app, "Choose all shown")
-        assertTrue("Choose the plan for 2 ONUs" in texts(app))
+        assertTrue("Change 2 clients…" in texts(app))
         tap(app, "Siti")
-        assertTrue("Choose the plan for 1 ONUs" in texts(app))
+        tap(app, "Change 1 clients…")
+        assertEquals(listOf("Paid", "Due date…", "Plan…", "Service status…"), menu())
     }
 
     @Test fun viewerSeesRoutersButCannotControlThem() {
@@ -189,8 +276,8 @@ class ScreensTest {
         assertFalse("Administration" in texts(app))
     }
 
-    @Test fun administratorCanConnectAndManage() {
-        val app = start(Roles.ADMIN)
+    @Test fun superAdminCanConnectAndManage() {
+        val app = start(Roles.SUPER_ADMIN)
         app.select(Tab.MORE)
         assertTrue(texts(app).containsAll(listOf("Activity log", "Users", "Areas", "Backup & Restore")))
         app.select(Tab.OLTS)
@@ -212,7 +299,7 @@ class ScreensTest {
     }
 
     @Test fun onuListFiltersWithDropdowns() {
-        val app = start(Roles.TECHNICIAN)
+        val app = start(Roles.VIEWER)
         app.select(Tab.OLTS)
         tap(app, "OLT-A")
         tap(app, "ONU")
@@ -240,22 +327,31 @@ class ScreensTest {
     }
 
     @Test fun alertsUpdate() {
-        val app = start(Roles.TECHNICIAN)
-        app.live!!.receive("""{"type":"notification-new","data":{"id":5,"category":"ONU_OFFLINE","device_name":"OLT-A","message":"ONU down","occurred_at":"2026-12-26T10:00:00Z","read":false,"resolved_at":null}}""")
-        app.select(Tab.ALERTS)
-        assertTrue("ONU offline · OLT-A" in texts(app))
+        val app = start(Roles.LEAD_TECHNICIAN)
+        app.live!!.receive("""{"type":"notification-new","data":{"id":5,"category":"ONU_WEAK_SIGNAL","device_type":"olt","device_id":"1:10.2","customer_id":7,"device_name":"Budi","message":"Weak: -28 dBm","occurred_at":"2026-12-26T10:00:00Z","read":false,"resolved_at":null}}""")
+        val bell = page(app).first { it.contentDescription?.startsWith("Alerts") == true }
+        assertTrue("the unread alert is counted", "1" in texts(app))
+        bell.performClick()
+        assertTrue(texts(app).toString(), "Weak signal · Budi" in texts(app))
+        tap(app, "Weak signal · Budi")
+        assertTrue("Request a job" in texts(app))
+        tap(app, "Request a job")
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Send the request", "Deadline")))
+        assertFalse("Who does it (one or more)" in texts(app))
+        app.back(2)
         app.live!!.receive("""{"type":"notification-resolved","data":{"id":5}}""")
         assertTrue(texts(app).any { it.endsWith("Resolved") })
         tap(app, "Active")
         assertTrue("No alerts" in texts(app))
+        assertFalse(page(start(Roles.VIEWER)).any { it.contentDescription?.startsWith("Alerts") == true })
     }
 
     @Test fun languageAndTheme() {
         Settings.set(context, "language", "id")
         Settings.set(context, "theme", "dark")
-        val app = start(Roles.ADMIN)
+        val app = start(Roles.SUPER_ADMIN)
         assertTrue(app.ui.colors.dark)
-        assertTrue(texts(app).containsAll(listOf("Beranda", "Peringatan", "Router online")))
+        assertTrue(texts(app).containsAll(listOf("Beranda", "Peta", "Router online")))
         app.push(SettingsScreen(app))
         assertTrue(texts(app).containsAll(listOf("Tema", "Gelap", "Bahasa", "Bahasa Indonesia")))
         tap(app, "Gelap")
@@ -266,7 +362,7 @@ class ScreensTest {
     }
 
     @Test fun formsCheckAndHideFields() {
-        val app = start(Roles.ADMIN)
+        val app = start(Roles.SUPER_ADMIN)
         val screen = oltForm(app, null)
         app.push(screen)
         assertFalse("SSH username" in texts(app))
@@ -276,11 +372,11 @@ class ScreensTest {
         assertFalse(screen.form.check())
         assertTrue("Fill this in." in texts(app))
         val pages = listOf(routerForm(app, null), passwordScreen(app), userlessBackup(app), JobsScreen(app, "1", null), DiscoveryScreen(app, "1"), RegisterScreen(app, "1", null), ConfigScreen(app, "1", "10.1", "x"),
-            ProfilesScreen(app, "1"), PonScreen(app, "1"), TopologyScreen(app, "1"), MapScreen(app, "1"), AssetsScreen(app, "1"), AssetScreen(app, "1", Asset.ODP, 1), NearestScreen(app, "1", 0.0, 0.0), CsvScreen(app, "1", true), AssignScreen(app, "1", 1, "x"),
+            ProfilesScreen(app, "1"), PonScreen(app, "1"), TopologyScreen(app, null), TopologyScreen(app, "1"), MapScreen(app, null), MapScreen(app, "1"), AssetsScreen(app, "1"), AssetScreen(app, Asset.ODP, 1), NearestScreen(app, listOf("1"), 0.0, 0.0), CsvScreen(app, "1", true), AssignScreen(app, "1", 1, "x"),
             PppoeScreen(app, "r"), IpScreen(app, "r"), ArpScreen(app, "r"), UsersScreen(app), AreasScreen(app), ActivityLogScreen(app), PingScreen(app, "olt", "1", "x", "10.0.0.1"), PingScreen(app, "router", "r", "x", null), LanScreen(app, "1", "10.1"),
-            PlansScreen(app), PlanOnusScreen(app), ProblemsScreen(app, null), WorkJobsScreen(app), JobScreen(app, JSONObject("""{"id":1,"title":"x","status":"done","canManage":true}""")))
-        jobForm(app, null, "1", null)
-        assertTrue("New job" in texts(app))
+            PlansScreen(app), ProblemsScreen(app, null), WorkJobsScreen(app), JobScreen(app, 1, "x"), ClientsScreen(app), ClientScreen(app, 7, "x"), AlertsScreen(app), PickPlaceScreen(app, null) { _, _ -> })
+        jobForm(app)
+        assertTrue("Choose the client" in texts(app))
         app.back()
         pages.forEach { app.push(it); shadowOf(Looper.getMainLooper()).idle(); assertTrue(it.title, texts(app).isNotEmpty()) }
         app.back(pages.size)
@@ -289,7 +385,7 @@ class ScreensTest {
 
     /** The server must get exactly these commands. */
     @Test fun changesAreShownBeforeTheyAreSent() {
-        val app = start(Roles.ADMIN)
+        val app = start(Roles.SUPER_ADMIN)
         val s = ChangeScreen(app, "1", "Delete ONU", "olt-remove-onu", arrayOf("onuIndex" to "10.1"), typed = "Customer one")
         app.push(s)
         val data = s.javaClass.getDeclaredField("preview").apply { isAccessible = true }.get(s)
@@ -307,16 +403,18 @@ class ScreensTest {
             assertEquals(lat, Mercator.lat(Mercator.y(lat)), 1e-9)
             assertEquals(lng, Mercator.lng(Mercator.x(lng)), 1e-9)
         }
-        val n = Network(JSONObject("""{"canEdit":true,"areas":[],"odcs":[{"id":3,"name":"C"}],"odps":[{"id":1,"name":"P","odcId":3},{"id":2,"name":"Q"}],"links":[{"onuIndex":"a","odpId":1},{"onuIndex":"b","odpId":1}]}"""),
-            JSONObject("""{"link":{"fresh":true},"onus":[{"index":"a","health":"online"},{"index":"b","health":"down"}]}"""))
+        val n = network
         val odps = n.all(Asset.ODP)
-        assertEquals(listOf("down", "empty"), odps.map { n.state(Asset.ODP, it) })
-        assertEquals("C", n.parent(Asset.ODP, odps[0])!!.second.optString("name"))
+        assertEquals(listOf("down", "unknown"), odps.map { n.state(Asset.ODP, it) })
+        assertEquals("ODC-1", n.parent(Asset.ODP, odps[0])!!.second.optString("name"))
         assertNull(n.parent(Asset.ODP, odps[1]))
+        assertEquals(1, Network(JSONObject("""{"canEdit":true,"canEditCustomers":true,"olts":[{"id":"1","name":"OLT-A"},{"id":"2","name":"OLT-B"}],"areas":[{"id":1,"oltId":"1","name":"North"}],"otbs":[{"id":4,"oltId":"1","name":"OTB-1"}],
+        "odcs":[{"id":3,"oltId":"1","name":"ODC-1","otbId":4}],"odps":[{"id":1,"oltId":"1","name":"ODP-1","areaId":1,"areaName":"North","odcId":3,"latitude":-6.2,"longitude":106.8,"splitterPorts":8,"usedPorts":2},{"id":2,"oltId":"2","name":"ODP-2","areaName":"South"}],
+        "links":[{"oltId":"1","onuIndex":"a","odpId":1},{"oltId":"1","onuIndex":"b","odpId":1},{"oltId":"2","onuIndex":"a","odpId":2}],"customers":[{"id":7,"oltId":"1","name":"Budi","onuIndex":"b","odpId":1,"latitude":-6.2001,"longitude":106.8}]}"""), JSONObject("""{"olts":[{"oltId":"1","link":{"fresh":true},"onus":[{"index":"a","health":"online"},{"index":"b","health":"down"}]},{"oltId":"2","link":{"fresh":false},"onus":[]}]}"""), "2").all(Asset.ODP).size)
     }
 
     @Test fun theAlertServiceShowsNewAlertsOnce() {
-        SessionStore.save(context, Session("http://127.0.0.1:9", "t", "user", Roles.VIEWER, emptyList()))
+        SessionStore.save(context, Session("http://127.0.0.1:9", "t", "user", Roles.SUPER_ADMIN, emptyList()))
         val service = Robolectric.buildService(AlertService::class.java).create().startCommand(0, 1).get()
         val shown = shadowOf(context.getSystemService(android.app.NotificationManager::class.java))
         val live = AlertService::class.java.getDeclaredField("live").apply { isAccessible = true }.get(service) as Live

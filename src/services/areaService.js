@@ -71,24 +71,6 @@ async function setUserAreas(userId, areaNames = []) {
     }
 }
 
-async function setUserAreasScoped(userId, submittedAreas, actorAreas) {
-    if (actorAreas === null) {
-        await setUserAreas(userId, submittedAreas);
-        return;
-    }
-
-    const actorSet = new Set((actorAreas || []).map(a => String(a).trim()).filter(Boolean));
-    const existing = await getAreasForUser(userId);
-
-    const outsideActorScope = existing.filter(a => !actorSet.has(a));
-    const submittedWithinScope = (submittedAreas || [])
-        .map(a => String(a || '').trim())
-        .filter(a => actorSet.has(a));
-
-    const merged = [...new Set([...outsideActorScope, ...submittedWithinScope])];
-    await setUserAreas(userId, merged);
-}
-
 async function getAreaById(id) {
     const result = await pool.query('SELECT id, name FROM areas WHERE id = $1', [id]);
     return result.rows[0] || null;
@@ -134,30 +116,13 @@ async function countUsersInArea(name) {
     return result.rows[0]?.count || 0;
 }
 
-// Adds a single area to a user's existing coverage without disturbing
-// the areas they already have.
-async function addAreaForUser(userId, name) {
-    const existing = await getAreasForUser(userId);
-    if (existing.includes(name)) return;
-    await setUserAreas(userId, [...existing, name]);
-}
-
-function areasOverlap(a = [], b = []) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || b.length === 0) return false;
-    const setB = new Set(b);
-    return a.some(area => setB.has(area));
-}
-
 module.exports = {
     getAreas,
     ensureArea,
     getAreasForUser,
     setUserAreas,
-    setUserAreasScoped,
-    areasOverlap,
     getAreaById,
     renameAreaRecord,
     deleteAreaRecord,
     countUsersInArea,
-    addAreaForUser,
 };

@@ -3,9 +3,10 @@ const oltStore = require('../olt/oltStore.js');
 const logger = require('../utils/logger.js');
 const { logActivity } = require('../services/activityLogger.js');
 const { stopAllForSession: stopAllPingsForSession } = require('../services/pingService.js');
-const { hasRouterAccess } = require('../utils/roles.js');
+const { hasRouterAccess, hasOltAccess, isSuperAdmin } = require('../utils/roles.js');
 const commandHandlers = require('./commands/index.js');
 
+// SA(HAL) only: administrators manage clients and billing, not devices.
 const ADMIN_ONLY_ACTIONS = new Set([
     'add-router', 'delete-router', 'edit-router', 'get-router-credentials',
     'connect-router', 'disconnect-router',
@@ -124,27 +125,12 @@ async function authorizeCommand(cmd, session) {
     if (deviceType === 'router' && !hasRouterAccess(session.role)) {
         return { allowed: false, reason: 'ROLE_NO_ROUTER_ACCESS' };
     }
+    if (deviceType === 'olt' && !hasOltAccess(session.role)) {
+        return { allowed: false, reason: 'ROLE_NO_OLT_ACCESS' };
+    }
 
     if (session.role === 'SA(HAL)') {
         return { allowed: true };
-    }
-
-    if (cmd.action === 'add-router' || cmd.action === 'add-olt') {
-        const ownAreas = Array.isArray(session.areas) ? session.areas : [];
-        if (ownAreas.length === 1) {
-            cmd.data = { ...(cmd.data || {}), area: ownAreas[0] };
-            return { allowed: true };
-        }
-        if (!userHasArea(session, cmd.data?.area)) {
-            return { allowed: false, reason: 'AREA_NOT_ASSIGNED' };
-        }
-        return { allowed: true };
-    }
-
-    if ((cmd.action === 'edit-router' || cmd.action === 'edit-olt') && cmd.data?.area) {
-        if (!userHasArea(session, cmd.data.area)) {
-            return { allowed: false, reason: 'AREA_NOT_ASSIGNED' };
-        }
     }
 
     if (!deviceId) return { allowed: true };
@@ -177,7 +163,7 @@ module.exports = function(wss, activeConnections, broadcastState, connectToRoute
                 const cmd = JSON.parse(message.toString());
                 const handler = commandHandlers[cmd.action];
 
-                if (ADMIN_ONLY_ACTIONS.has(cmd.action) && ws.session?.role !== 'admin' && ws.session?.role !== 'SA(HAL)') {
+                if (ADMIN_ONLY_ACTIONS.has(cmd.action) && !isSuperAdmin(ws.session?.role)) {
                     logger.warn('WEBSOCKET', `Denied admin action "${cmd.action}" for "${ws.session?.username || 'unknown'}"`);
                     await logActivity({
                         category: 'SECURITY',
@@ -192,7 +178,7 @@ module.exports = function(wss, activeConnections, broadcastState, connectToRoute
                             reason: 'INSUFFICIENT_PERMISSION'
                         }
                     });
-                    ws.send(JSON.stringify({ type: 'error', error: 'Administrator permission is required.', action: cmd.action, reqId: cmd.reqId }));
+                    ws.send(JSON.stringify({ type: 'error', error: 'SA(HAL) permission is required.', action: cmd.action, reqId: cmd.reqId }));
                     return;
                 }
 
@@ -217,7 +203,7 @@ module.exports = function(wss, activeConnections, broadcastState, connectToRoute
                 }
 
                 if (handler) {
-                    if ((ws.session?.role === 'admin' || ws.session?.role === 'SA(HAL)') && shouldAudit(cmd.action)) {
+                    if (isSuperAdmin(ws.session?.role) && shouldAudit(cmd.action)) {
                         const { action: _omit, ...rest } = cmd;
 
                         await logActivity({

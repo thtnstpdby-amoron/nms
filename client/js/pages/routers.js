@@ -5,15 +5,15 @@
 import { store } from '../core/store.js';
 import { renderRouters } from '../components/cards.js';
 import { openFormWindow } from '../components/windows.js';
-import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
+import { isSuperAdmin, hasRouterAccess } from '../utils/roles.js';
 import { icon, esc, pageHeader, toast, emptyState, isDeviceUp, fmtNumber } from '../utils/ui.js';
 
 export function renderRoutersPage({ appView }) {
     const isTechnician = !hasRouterAccess(store.currentUser);
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
 
     if (isTechnician) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Routers' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available for your role', desc: 'Router management is available to administrators and viewers.' })}</div></div>`;
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Routers' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available for your role', desc: 'Router management is available to SA(HAL) and viewers.' })}</div></div>`;
         return () => {};
     }
 

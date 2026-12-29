@@ -3,7 +3,7 @@
 // slot / PON / serial pre-filled. Read-only page: nothing is changed here.
 
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { createDataTable } from '../components/dataTable.js';
 import { oltSsh } from '../utils/oltSsh.js';
 import { oltTabsHtml, oltContextLine } from '../core/shell.js';
@@ -12,8 +12,8 @@ import { icon, esc, pageHeader, emptyState, searchInputHtml, bindSearchInput, fm
 const AUTO_REFRESH_MS = 30000;
 
 export function renderOnuDiscoveryPage({ appView, routerId: oltId }) {
-    if (!oltId || !hasAdminPrivileges(store.currentUser)) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Discovery' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Discovery requires administrator privileges.' })}</div></div>`;
+    if (!oltId || !isSuperAdmin(store.currentUser)) {
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Discovery' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Discovery is only for SA(HAL).' })}</div></div>`;
         return () => {};
     }
 

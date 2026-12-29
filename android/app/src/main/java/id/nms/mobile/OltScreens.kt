@@ -9,12 +9,13 @@ private val VENDORS = listOf("cdata" to "C-Data", "hsgq" to "HSGQ", "hsairpo" to
 class OltsScreen(app: MainActivity) : PageScreen(app, "OLT") {
     private var query = ""
     override fun state() = listOf(live.olts, query)
-    override fun actions() = if (admin) listOf(Action(R.drawable.ic_plus, tr("Add OLT")) { app.push(oltForm(app, null)) }) else emptyList()
+    override fun actions() = if (superAdmin) listOf(Action(R.drawable.ic_plus, tr("Add OLT")) { app.push(oltForm(app, null)) }) else emptyList()
 
     override fun build() {
         val olts = live.olts ?: return add(busy())
         if (olts.isEmpty()) return add(ui.empty(tr("No OLTs"), tr("No OLTs are assigned to your areas."), R.drawable.ic_olt))
-        olts.forEach { add(oltCard(it)) }
+        add(connectedSummary(olts.count { isUp(it.status) }, olts.size, tr("ONUs online") to "${olts.sumOf { it.online }} / ${olts.sumOf { it.total }}", tr("Weak signal") to "${olts.sumOf { it.weak }}"))
+        olts.sortedBy { isUp(it.status) }.forEach { add(oltCard(it)) }
     }
 }
 
@@ -43,7 +44,7 @@ fun oltForm(app: MainActivity, old: JSONObject?): FormScreen {
 
 /** One OLT: its state and the way to all its pages. */
 class OltScreen(app: MainActivity, private val id: String, name: String) : PageScreen(app, name) {
-    private val zteAdmin get() = admin && live.olt(id)?.vendor == Roles.ZTE
+    private val zteAdmin get() = superAdmin && live.olt(id)?.vendor == Roles.ZTE
     private val unsaved = Data { live.ask("olt-get-unsaved", 30, "oltId" to id).optJSONArray("data").map { it } }
 
     override val subtitle get() = live.olt(id)?.let { listOfNotNull(it.ip, it.area).joinToString(" · ") } ?: ""
@@ -65,11 +66,11 @@ class OltScreen(app: MainActivity, private val id: String, name: String) : PageS
                 app.confirm(if (up) tr("Disconnect %s?", olt.name) else tr("Connect %s?", olt.name), if (up) tr("Monitoring stops until it is connected again. The device itself is not changed.") else tr("The server connects to this device again."), if (up) tr("Disconnect") else tr("Connect")) {
                     app.command(if (up) "disconnect-olt" else "connect-olt", "id" to id)
                 }
-            }.takeIf { admin },
-            Item(tr("Edit"), R.drawable.ic_edit) { credentials(app, "olt", id) { app.push(oltForm(app, it)) } }.takeIf { admin },
+            }.takeIf { superAdmin },
+            Item(tr("Edit"), R.drawable.ic_edit) { credentials(app, "olt", id) { app.push(oltForm(app, it)) } }.takeIf { superAdmin },
             Item(tr("Delete"), R.drawable.ic_trash, danger = true) {
                 app.confirm(tr("Delete %s?", olt.name), tr("It is removed from the NMS. The device itself is not changed."), tr("Delete"), danger = true) { app.command("delete-olt", "id" to id, success = tr("Deleted")) { app.back() } }
-            }.takeIf { admin }))
+            }.takeIf { superAdmin }))
     })
 
     private fun testSsh() {

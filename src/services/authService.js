@@ -21,7 +21,6 @@ const ROLES = {
     VIEWER: 'viewer',
     TECHNICIAN: 'technician',
     LEAD_TECHNICIAN: 'lead-technician',
-    BILLING: 'billing',
     ADMIN: 'admin',
     SUPER_ADMIN: 'SA(HAL)',
 };
@@ -80,11 +79,12 @@ async function changePassword(username, newPassword) {
     }
 }
 
-async function createUser(username, password, role = ROLES.VIEWER, { areas = [] } = {}) {
-    if (isSuperAdmin(role)) {
+// `first`: the account made by the installation. Refused when a SA(HAL) exists.
+async function createUser(username, password, role = ROLES.VIEWER, { areas = [], first = false } = {}) {
+    if (first) {
         const existing = await pool.query('SELECT id FROM users WHERE role = $1 LIMIT 1', [ROLES.SUPER_ADMIN]);
         if (existing.rows.length > 0) {
-            const error = new Error('A SA(HAL) account already exists. Use the promote endpoint to hand off the seat instead.');
+            const error = new Error('A SA(HAL) account already exists.');
             error.code = 'SUPER_ADMIN_EXISTS';
             throw error;
         }
@@ -130,7 +130,16 @@ async function getUserById(id) {
     return { ...user, areas };
 }
 
-async function updateUser(id, { username, role, password, areas } = {}, { actorAreas = null } = {}) {
+// Somebody has to be able to manage the users.
+async function keepOneSuperAdmin(id) {
+    const { rows } = await pool.query('SELECT 1 FROM users WHERE role = $1 AND id <> $2 LIMIT 1', [ROLES.SUPER_ADMIN, id]);
+    if (rows.length) return;
+    const error = new Error('At least one SA(HAL) account must remain.');
+    error.code = 'LAST_SUPER_ADMIN';
+    throw error;
+}
+
+async function updateUser(id, { username, role, password, areas } = {}) {
     const existingResult = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
     const existing = existingResult.rows[0];
     if (!existing) return null;
@@ -138,25 +147,7 @@ async function updateUser(id, { username, role, password, areas } = {}, { actorA
     const nextUsername = username !== undefined ? username : existing.username;
     const nextRole = role !== undefined ? role : existing.role;
 
-    if (existing.role === ROLES.ADMIN && nextRole !== ROLES.ADMIN) {
-        const adminCount = await pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role = $1", [ROLES.ADMIN]);
-        if (adminCount.rows[0].count <= 1) {
-            const error = new Error('At least one administrator account must remain.');
-            error.code = 'LAST_ADMIN';
-            throw error;
-        }
-    }
-
-    if (existing.role === ROLES.SUPER_ADMIN && nextRole !== ROLES.SUPER_ADMIN) {
-        const error = new Error('The SA(HAL) role cannot be changed here -- use the promote endpoint to hand off the seat.');
-        error.code = 'SUPER_ADMIN_IMMUTABLE';
-        throw error;
-    }
-    if (nextRole === ROLES.SUPER_ADMIN && existing.role !== ROLES.SUPER_ADMIN) {
-        const error = new Error('SA(HAL) can only be assigned through the promote endpoint.');
-        error.code = 'SUPER_ADMIN_SINGLETON';
-        throw error;
-    }
+    if (existing.role === ROLES.SUPER_ADMIN && nextRole !== ROLES.SUPER_ADMIN) await keepOneSuperAdmin(id);
 
     const salt = password ? crypto.randomBytes(16).toString('hex') : existing.salt;
     const passwordHash = password ? hashPassword(password, salt) : existing.password_hash;
@@ -172,7 +163,7 @@ async function updateUser(id, { username, role, password, areas } = {}, { actorA
     const updated = result.rows[0];
 
     if (areas !== undefined) {
-        await areaService.setUserAreasScoped(id, areas, actorAreas);
+        await areaService.setUserAreas(id, areas);
     }
     const resolvedAreas = await areaService.getAreasForUser(id);
 
@@ -185,73 +176,11 @@ async function deleteUser(id) {
     const existing = existingResult.rows[0];
     if (!existing) return false;
 
-    if (existing.role === ROLES.SUPER_ADMIN) {
-        const error = new Error('The SA(HAL) account cannot be deleted -- promote another administrator to SA(HAL) first.');
-        error.code = 'SUPER_ADMIN_UNDELETABLE';
-        throw error;
-    }
-
-    if (existing.role === ROLES.ADMIN) {
-        const adminCount = await pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role = $1", [ROLES.ADMIN]);
-        if (adminCount.rows[0].count <= 1) {
-            const error = new Error('At least one administrator account must remain.');
-            error.code = 'LAST_ADMIN';
-            throw error;
-        }
-    }
+    if (existing.role === ROLES.SUPER_ADMIN) await keepOneSuperAdmin(id);
 
     const result = await pool.query('DELETE FROM users WHERE id = $1', [id]);
     invalidateSessionsForUser(id);
     return result.rowCount > 0;
-}
-
-async function promoteSuperAdmin(currentSuperAdminId, targetId) {
-    if (currentSuperAdminId === targetId) {
-        const error = new Error('That account already holds the SA(HAL) seat.');
-        error.code = 'ALREADY_SUPER_ADMIN';
-        throw error;
-    }
-
-    const client = await pool.connect();
-    try {
-        await client.query('BEGIN');
-
-        const currentResult = await client.query('SELECT id, role FROM users WHERE id = $1 FOR UPDATE', [currentSuperAdminId]);
-        const current = currentResult.rows[0];
-        if (!current || current.role !== ROLES.SUPER_ADMIN) {
-            const error = new Error('Acting account no longer holds the SA(HAL) seat.');
-            error.code = 'NOT_SUPER_ADMIN';
-            throw error;
-        }
-
-        const targetResult = await client.query('SELECT id, role FROM users WHERE id = $1 FOR UPDATE', [targetId]);
-        const target = targetResult.rows[0];
-        if (!target) {
-            const error = new Error('Target user not found.');
-            error.code = 'NOT_FOUND';
-            throw error;
-        }
-        if (target.role !== ROLES.ADMIN) {
-            const error = new Error('Only an existing administrator can be promoted to SA(HAL).');
-            error.code = 'INVALID_PROMOTION_TARGET';
-            throw error;
-        }
-
-        await client.query('UPDATE users SET role = $1 WHERE id = $2', [ROLES.ADMIN, currentSuperAdminId]);
-        await client.query('UPDATE users SET role = $1 WHERE id = $2', [ROLES.SUPER_ADMIN, targetId]);
-
-        await client.query('COMMIT');
-    } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-    } finally {
-        client.release();
-    }
-
-    updateSessionsForUser(currentSuperAdminId, { role: ROLES.ADMIN });
-    updateSessionsForUser(targetId, { role: ROLES.SUPER_ADMIN });
-
-    return { demoted: currentSuperAdminId, promoted: targetId };
 }
 
 function createSession(user) {
@@ -352,7 +281,7 @@ function updateSessionsForUser(userId, user) {
 // Area names are cached on the session at login time (see createSession)
 // so every request doesn't need a DB round-trip. Renaming/deleting an
 // area in the areas-management UI would otherwise leave that cache
-// stale until the affected users next log in, so the three helpers below
+// stale until the affected users next log in, so the two helpers below
 // patch it in place for every live session as soon as it happens.
 function renameAreaInSessions(oldName, newName) {
     for (const session of sessions.values()) {
@@ -366,14 +295,6 @@ function removeAreaFromSessions(name) {
     for (const session of sessions.values()) {
         if (!Array.isArray(session.areas)) continue;
         session.areas = session.areas.filter(a => a !== name);
-    }
-}
-
-function addAreaToSession(userId, name) {
-    for (const session of sessions.values()) {
-        if (session.id !== userId) continue;
-        if (!Array.isArray(session.areas)) session.areas = [];
-        if (!session.areas.includes(name)) session.areas.push(name);
     }
 }
 
@@ -417,7 +338,6 @@ module.exports = {
     getUserById,
     updateUser,
     deleteUser,
-    promoteSuperAdmin,
     APP_SESSION_TTL_MS,
     createSession,
     createAppSession,
@@ -427,5 +347,4 @@ module.exports = {
     endAppSessions,
     renameAreaInSessions,
     removeAreaFromSessions,
-    addAreaToSession,
 };

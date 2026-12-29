@@ -428,6 +428,8 @@ object Format {
         DateTimeFormatter.ofPattern(pattern, Lang.locale).format(Instant.parse(iso).atZone(ZoneId.systemDefault()))
     } catch (_: Exception) { iso ?: "" }
 
+    /** "2026-12-31" as the user writes it. */
+    fun day(v: String?): String = try { java.time.LocalDate.parse(v).format(DateTimeFormatter.ofPattern("d MMM yyyy", Lang.locale)) } catch (_: Exception) { v ?: "–" }
     fun time(iso: String?): String = date("d MMM yyyy, HH:mm", iso)
     fun clock(ms: Long, long: Boolean): String = date(if (long) "d MMM HH:mm" else "HH:mm:ss", Instant.ofEpochMilli(ms).toString())
 

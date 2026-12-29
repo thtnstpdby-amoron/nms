@@ -1,11 +1,12 @@
 const { pool } = require('../db/pool.js');
 const pushService = require('./pushService.js');
-const { canSeeDevice } = require('../utils/areaAccess.js');
-const { hasRouterAccess } = require('../utils/roles.js');
+const { canSeeAlert } = require('../utils/areaAccess.js');
+const { canSeeAlerts } = require('../utils/roles.js');
 
 const CATEGORY_TITLE = {
     PPPOE_DISCONNECT: 'PPPoE Disconnect',
     ONU_OFFLINE: 'ONU Offline',
+    ONU_WEAK_SIGNAL: 'Weak Signal',
     ROUTER_DISCONNECT: 'Router Disconnected',
     OLT_DISCONNECT: 'OLT Disconnected',
 };
@@ -14,28 +15,28 @@ function titleForCategory(category) {
     return CATEGORY_TITLE[category] ?? 'Network Management System';
 }
 
-const BELL_HISTORY_LIMIT = 10;
+// The client whose device the alert is about (device_id is "<olt>:<onu>").
+const CUSTOMER_ID = `(SELECT c.id FROM ftth_customers c WHERE system_alerts.device_type = 'olt' AND c.olt_id || ':' || c.onu_index = system_alerts.device_id)`;
+
+const BELL_HISTORY_LIMIT = 30;
 const DEVICE_HISTORY_LIMIT = 50;
 
 async function getRecentNotifications(session, limit = BELL_HISTORY_LIMIT) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const noRouters = !hasRouterAccess(session?.role);
+    if (!canSeeAlerts(session?.role)) return [];
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
         `
-        SELECT id, router_id, device_type, device_id, device_name, category, message, created_at, occurred_at, read, area, resolved_at, downtime_ms
+        SELECT id, router_id, device_type, device_id, device_name, category, message, created_at, occurred_at, read, area, resolved_at, downtime_ms,
+               ${CUSTOMER_ID} AS customer_id
         FROM system_alerts
         WHERE
-            $1::boolean
-            OR (
-                area = ANY($2::text[])
-                AND NOT ($3::boolean AND device_type = 'router')
-            )
+            $1::boolean OR area = ANY($2::text[])
         ORDER BY created_at DESC
-        LIMIT $4
+        LIMIT $3
         `,
-        [isSuperAdmin, areas, noRouters, limit]
+        [isSuperAdmin, areas, limit]
     );
 
     return result.rows;
@@ -43,7 +44,7 @@ async function getRecentNotifications(session, limit = BELL_HISTORY_LIMIT) {
 
 async function getUnreadActiveCount(session) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const noRouters = !hasRouterAccess(session?.role);
+    if (!canSeeAlerts(session?.role)) return 0;
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
@@ -53,15 +54,9 @@ async function getUnreadActiveCount(session) {
         WHERE
             read = FALSE
             AND resolved_at IS NULL
-            AND (
-                $1::boolean
-                OR (
-                    area = ANY($2::text[])
-                    AND NOT ($3::boolean AND device_type = 'router')
-                )
-            )
+            AND ($1::boolean OR area = ANY($2::text[]))
         `,
-        [isSuperAdmin, areas, noRouters]
+        [isSuperAdmin, areas]
     );
 
     return result.rows[0].count;
@@ -88,7 +83,7 @@ async function getNotificationsForDevice(
 
 async function markNotificationRead(id, session) {
     const lookup = await pool.query(
-        `SELECT device_type, area FROM system_alerts WHERE id = $1`,
+        `SELECT area FROM system_alerts WHERE id = $1`,
         [id]
     );
 
@@ -96,7 +91,7 @@ async function markNotificationRead(id, session) {
 
     if (!row) return;
 
-    if (!canSeeDevice(session, row.device_type, row.area)) return;
+    if (!canSeeAlert(session, row.area)) return;
 
     await pool.query(
         `UPDATE system_alerts SET read = TRUE WHERE id = $1`,
@@ -105,8 +100,7 @@ async function markNotificationRead(id, session) {
 }
 
 // Marks every unread alert this session can see as read (same visibility
-// rule as getRecentNotifications: SA(HAL) all; others their areas; technicians
-// no router alerts). Idempotent: only rows with read = FALSE are touched.
+// rule as getRecentNotifications: SA(HAL) all, lead technicians their areas). Idempotent: only rows with read = FALSE are touched.
 // Returns { updated } = number of rows changed.
 //
 // Note: system_alerts.read is one flag per alert, shared by everyone who can
@@ -115,7 +109,7 @@ async function markNotificationRead(id, session) {
 // scope are never touched.
 async function markAllNotificationsRead(session) {
     const isSuperAdmin = session?.role === 'SA(HAL)';
-    const noRouters = !hasRouterAccess(session?.role);
+    if (!canSeeAlerts(session?.role)) return { updated: 0 };
     const areas = Array.isArray(session?.areas) ? session.areas : [];
 
     const result = await pool.query(
@@ -124,15 +118,9 @@ async function markAllNotificationsRead(session) {
         SET read = TRUE
         WHERE
             read = FALSE
-            AND (
-                $1::boolean
-                OR (
-                    area = ANY($2::text[])
-                    AND NOT ($3::boolean AND device_type = 'router')
-                )
-            )
+            AND ($1::boolean OR area = ANY($2::text[]))
         `,
-        [isSuperAdmin, areas, noRouters]
+        [isSuperAdmin, areas]
     );
 
     return { updated: result.rowCount };
@@ -177,7 +165,7 @@ async function createNotification({
             occurred_at
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, now()))
-        RETURNING *
+        RETURNING *, ${CUSTOMER_ID} AS customer_id
         `,
         [
             deviceType === 'router' ? deviceId : null,
@@ -196,7 +184,7 @@ async function createNotification({
     if (global.wss) {
         global.wss.clients.forEach(client => {
             if (client.readyState !== 1) return;
-            if (!canSeeDevice(client.session, deviceType, area)) return;
+            if (!canSeeAlert(client.session, area)) return;
 
             client.send(
                 JSON.stringify({
@@ -216,8 +204,8 @@ async function createNotification({
             tag: pushTag || `${deviceType}-${deviceId}-${category}`,
             url: '/index.html',
         }, {
-            deviceType,
-            area
+            area,
+            alert: true
         });
     } catch (err) {
         console.error(
@@ -272,11 +260,7 @@ async function resolveNotification({
     if (global.wss) {
         global.wss.clients.forEach(client => {
             if (client.readyState !== 1) return;
-            if (!canSeeDevice(
-                client.session,
-                deviceType,
-                resolved.area
-            )) return;
+            if (!canSeeAlert(client.session, resolved.area)) return;
 
             client.send(
                 JSON.stringify({

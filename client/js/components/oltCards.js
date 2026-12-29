@@ -1,7 +1,7 @@
 import { store } from '../core/store.js';
 import { runOltDelete } from './oltDelete.js';
 import { getStatusColor } from '../utils/formatters.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { createWindow, openFormWindow } from './windows.js';
 import { openDeviceNotificationsWindow } from './deviceNotifications.js';
 import { fetchDeviceForm } from '../utils/deviceCredentials.js';
@@ -329,7 +329,7 @@ export function renderOlts() {
     const listEl = document.getElementById('olt-list');
     if (!listEl) return;
 
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
     const olts = store.olts || [];
     const currentIds = new Set(olts.map(o => o.id));
 

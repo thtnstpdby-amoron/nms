@@ -5,14 +5,16 @@
 
 import { store } from '../core/store.js';
 import { notificationItemHtml, renderMarkAllButton, markAllNotificationsReadWithFeedback } from '../core/shell.js';
-import { hasRouterAccess } from '../utils/roles.js';
+import { canAssignJobs } from '../utils/roles.js';
+import { openJobForm } from '../components/jobForm.js';
+import { clientHref } from '../components/clients.js';
 import { labelNotificationCategory } from '../utils/formatters.js';
 import { icon, esc, pageHeader, emptyState, isDeviceUp } from '../utils/ui.js';
 
-const CATEGORIES = ['ONU_OFFLINE', 'OLT_DISCONNECT', 'ROUTER_DISCONNECT', 'PPPOE_DISCONNECT'];
+const CATEGORIES = ['ONU_OFFLINE', 'ONU_WEAK_SIGNAL', 'OLT_DISCONNECT', 'ROUTER_DISCONNECT', 'PPPOE_DISCONNECT'];
 
 export function renderNotificationsPage({ appView }) {
-    const isTechnician = !hasRouterAccess(store.currentUser);
+    const jobLabel = canAssignJobs(store.currentUser) ? 'New job' : 'Request job';
     let tab = 'recent';
     let category = 'all';
     let state = 'all';           // all | active | resolved | unread
@@ -24,8 +26,8 @@ export function renderNotificationsPage({ appView }) {
     appView.innerHTML = `
         <div class="page">
             ${pageHeader({
-                title: 'Notifications',
-                subtitle: 'Device alerts: ONU offline, OLT and router disconnects, PPPoE session drops.',
+                title: 'Alerts',
+                subtitle: 'Routers, OLTs and client devices that lost their connection, and weak signals.',
                 actions: `<button id="ntf-mark-all" type="button" class="btn">${icon('check')}Mark all as read</button>`
             })}
 
@@ -56,7 +58,7 @@ export function renderNotificationsPage({ appView }) {
 
     function deviceOptions() {
         const olts = (store.olts || []).map(o => ({ v: `olt:${o.id}`, l: `OLT · ${o.name}`, up: isDeviceUp(o.status) }));
-        const routers = isTechnician ? [] : (store.routers || []).map(r => ({ v: `router:${r.id}`, l: `Router · ${r.name}`, up: isDeviceUp(r.status) }));
+        const routers = (store.routers || []).map(r => ({ v: `router:${r.id}`, l: `Router · ${r.name}`, up: isDeviceUp(r.status) }));
         return [...olts, ...routers];
     }
 
@@ -97,7 +99,7 @@ export function renderNotificationsPage({ appView }) {
         const source = tab === 'recent' ? recent : (history || []);
         const counts = { all: source.length };
         CATEGORIES.forEach(c => { counts[c] = source.filter(n => n.category === c).length; });
-        const cats = ['all', ...CATEGORIES.filter(c => !(isTechnician && (c === 'ROUTER_DISCONNECT' || c === 'PPPOE_DISCONNECT')))];
+        const cats = ['all', ...CATEGORIES];
         const chipHtml = cats.map(c => `<button type="button" class="chip ${category === c ? 'is-active' : ''}" data-cat="${c}">${c === 'all' ? 'All' : esc(labelNotificationCategory(c))}<span class="chip-count">${counts[c] ?? 0}</span></button>`).join('');
         if ($('ntf-cats')._last !== chipHtml) { $('ntf-cats')._last = chipHtml; $('ntf-cats').innerHTML = chipHtml; }
 
@@ -121,10 +123,10 @@ export function renderNotificationsPage({ appView }) {
         } else {
             const items = applyFilters(source);
             html = items.length
-                ? `<div class="notif-list">${items.map(n => notificationItemHtml(n)).join('')}</div>`
+                ? `<div class="notif-list">${items.map(n => notificationItemHtml(n) + (n.customer_id && tab === 'recent' ? `<div class="notif-actions"><a class="btn btn-sm" href="${clientHref(n.customer_id)}">Client</a>${n.resolved_at ? '' : `<button type="button" class="btn btn-sm" data-job="${esc(n.id)}">${icon('list', { size: 14 })}${jobLabel}</button>`}</div>` : '')).join('')}</div>`
                 : emptyState({
                     iconName: source.length ? 'filter' : 'checkCircle',
-                    title: source.length ? 'No notifications match these filters' : 'No notifications',
+                    title: source.length ? 'No alerts match these filters' : 'No alerts',
                     desc: source.length ? '' : (tab === 'recent' ? 'You\'re all caught up. New alerts arrive here in real time.' : 'This device has no recorded notifications.'),
                     actions: source.length ? '<button type="button" class="btn btn-sm" data-act="reset">Reset filters</button>' : ''
                 });
@@ -143,6 +145,12 @@ export function renderNotificationsPage({ appView }) {
         if (c) { category = c.dataset.cat; render(); return; }
         if (e.target.closest('[data-act="reset"]')) { category = 'all'; state = 'all'; $('ntf-state').value = 'all'; render(); return; }
         if (e.target.closest('[data-act="retry"]')) { loadHistory(); return; }
+        const wanted = e.target.closest('[data-job]')?.dataset.job;
+        if (wanted) {
+            const n = store.notifications.find(x => String(x.id) === wanted);
+            if (n) openJobForm({ customerId: n.customer_id, title: labelNotificationCategory(n.category), description: n.message });
+            return;
+        }
         const item = e.target.closest('.notif-item');
         if (item && tab === 'recent') {
             const n = (store.notifications || []).find(x => String(x.id) === item.dataset.id);

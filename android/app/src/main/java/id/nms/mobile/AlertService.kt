@@ -72,7 +72,7 @@ class AlertService : Service(), LiveListener {
         if (Build.VERSION.SDK_INT >= 34) startForeground(STATUS_ID, status(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(STATUS_ID, status())
         val now = SessionStore.load(this)
-        if (now == null || !Settings.notifications(this)) {
+        if (now == null || !wanted(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -130,7 +130,7 @@ class AlertService : Service(), LiveListener {
     }
 
     override fun onJob(job: JSONObject) {
-        if (job.optString("event") == "assigned") rememberJob(job.optString("assignedAt"))
+        if (job.optString("event") == "assigned") rememberJob(job.str("assignedAt") ?: "0")
         showJob(job.optLong("id"), job.optString("message"), job.optString("title"))
     }
 
@@ -150,8 +150,8 @@ class AlertService : Service(), LiveListener {
 
     internal fun newJobs(jobs: List<JSONObject>) {
         val last = getSharedPreferences("nms", MODE_PRIVATE).getString("lastJob", null)
-        if (last != null) jobs.filter { it.optString("status") == "assigned" && it.optString("assignedAt") > last }.forEach { showJob(it.optLong("id"), tr("New job from %s", it.optString("creator")), it.optString("title")) }
-        rememberJob(jobs.maxOfOrNull { it.optString("assignedAt") } ?: "0")
+        if (last != null) jobs.filter { it.optString("status") == "assigned" && (it.str("assignedAt") ?: "") > last }.forEach { showJob(it.optLong("id"), tr("New job from %s", it.optString("creator")), it.optString("title")) }
+        rememberJob(jobs.maxOfOrNull { it.str("assignedAt") ?: "0" } ?: "0")
     }
 
     private fun rememberJob(at: String) {
@@ -179,23 +179,24 @@ class AlertService : Service(), LiveListener {
 
     private fun channel(a: Alert) = when (a.category) {
         "PPPOE_DISCONNECT" -> PPPOE
-        "ONU_OFFLINE" -> ONUS
+        "ONU_OFFLINE", "ONU_WEAK_SIGNAL" -> ONUS
         else -> DEVICES
     }
 
     private fun createChannels() {
         fun add(id: String, name: String, importance: Int) = notifications.createNotificationChannel(NotificationChannel(id, name, importance))
         add(DEVICES, tr("OLT and router down"), NotificationManager.IMPORTANCE_HIGH)
-        add(ONUS, tr("ONU offline"), NotificationManager.IMPORTANCE_DEFAULT)
+        add(ONUS, tr("Client device offline or weak signal"), NotificationManager.IMPORTANCE_DEFAULT)
         add(PPPOE, tr("PPPoE disconnect"), NotificationManager.IMPORTANCE_LOW)
         add(JOBS, tr("Jobs"), NotificationManager.IMPORTANCE_HIGH)
         add(STATUS, tr("Connection to the server"), NotificationManager.IMPORTANCE_MIN)
     }
 
-    private fun open(page: String = OPEN_ALERTS) = PendingIntent.getActivity(this, if (page == OPEN_JOBS) 1 else 0, Intent(this, MainActivity::class.java).putExtra(page, true),
+    private val home get() = if (session?.role?.let(Roles::canSeeAlerts) == true) OPEN_ALERTS else OPEN_JOBS
+    private fun open(page: String = home) = PendingIntent.getActivity(this, if (page == OPEN_JOBS) 1 else 0, Intent(this, MainActivity::class.java).putExtra(page, true),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-    private fun build(channel: String, title: String, message: String, at: String?, page: String = OPEN_ALERTS): Notification = Notification.Builder(texts, channel)
+    private fun build(channel: String, title: String, message: String, at: String?, page: String = home): Notification = Notification.Builder(texts, channel)
         .setSmallIcon(R.drawable.ic_bell).setColor(0xFF2563EB.toInt()).setContentTitle(title).setContentText(message)
         .setStyle(Notification.BigTextStyle().bigText(message)).setContentIntent(open(page)).setAutoCancel(true)
         .apply { try { setWhen(java.time.Instant.parse(at).toEpochMilli()).setShowWhen(true) } catch (_: Exception) { /* no time known */ } }
@@ -221,10 +222,14 @@ class AlertService : Service(), LiveListener {
 
         internal var running: AlertService? = null
 
+        /** Administrators and viewers get no alerts and no jobs. */
+        fun useful(role: String) = Roles.canSeeAlerts(role) || Roles.canSeeJobs(role)
+        private fun wanted(c: Context) = SessionStore.load(c)?.let { useful(it.role) } == true && Settings.notifications(c)
+
         /** Starts or stops the service according to the settings and the session. */
         fun sync(c: Context) {
             val intent = Intent(c, AlertService::class.java)
-            if (SessionStore.load(c) == null || !Settings.notifications(c)) {
+            if (!wanted(c)) {
                 c.stopService(intent)
                 return
             }

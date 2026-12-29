@@ -22,9 +22,11 @@ const setupRoutes = require('./routes/setup.js');
 const backupRoutes = require('./routes/backup.js');
 const { createFtthRouter } = require('./routes/ftth.js');
 const { createBillingRouter } = require('./routes/billing.js');
+const { createCustomersRouter } = require('./routes/customers.js');
+const { createCustomerService } = require('../services/customerService.js');
 const { createJobsRouter } = require('./routes/jobs.js');
 const { createProblemsRouter } = require('./routes/problems.js');
-const { hasRouterAccess } = require('../utils/roles.js');
+const { hasRouterAccess, hasOltAccess } = require('../utils/roles.js');
 const ftthService = require('../services/ftthService.js');
 require('../services/dataRetention.js');
 require('../services/onuMatchingService.js');
@@ -86,7 +88,7 @@ function broadcastOltState() {
     const fullList = buildOltListState();
     wss.clients.forEach(client => {
         if (client.readyState !== WebSocket.OPEN || !client.session) return;
-        client.send(JSON.stringify({ type: 'olt-list', data: filterDevicesForSession(fullList, client.session) }));
+        client.send(JSON.stringify({ type: 'olt-list', data: !hasOltAccess(client.session.role) ? [] : filterDevicesForSession(fullList, client.session) }));
     });
 }
 
@@ -116,8 +118,10 @@ app.use('/api/backup', backupRoutes);
 // FTTH Map: read-only view of the poll state already in memory.
 const getOltConnection = (id) => activeOltConnections[id];
 app.use('/api/ftth', createFtthRouter({ oltStore, ftthService, getOltConnection }));
-app.use('/api/billing', createBillingRouter({ oltStore, deviceStore, getOltConnection }));
-app.use('/api/jobs', createJobsRouter({ oltStore, getOltConnection }));
+const customers = createCustomerService({ oltStore, deviceStore, getOltConnection });
+app.use('/api/customers', createCustomersRouter({ customers }));
+app.use('/api/billing', createBillingRouter());
+app.use('/api/jobs', createJobsRouter({ customers }));
 app.use('/api/problems', createProblemsRouter({ oltStore, getOltConnection }));
 
 app.get('/setup', (req, res) => {
@@ -188,7 +192,7 @@ wss.on('connection', (ws, req) => {
         : filterDevicesForSession(buildRouterListState(), ws.session);
     ws.send(JSON.stringify({ type: 'router-list', data: routerData }));
 
-    const oltData = filterDevicesForSession(buildOltListState(), ws.session);
+    const oltData = !hasOltAccess(ws.session.role) ? [] : filterDevicesForSession(buildOltListState(), ws.session);
     ws.send(JSON.stringify({ type: 'olt-list', data: oltData }));
 });
 

@@ -121,7 +121,8 @@ function chartSvg(series, { t0, t1, bucketMs, width }) {
     };
 }
 
-export function mountOpticalHistory(el, { oltId, onuIndex }) {
+/** fetcher(range) and live() replace the ONU of the OLT pages, for pages without OLT access. */
+export function mountOpticalHistory(el, { oltId, onuIndex, fetcher = null, live: liveOf = () => findOnu(oltId, onuIndex) }) {
     let alive = true;
     let range = '24h';
     let seq = 0;
@@ -149,7 +150,7 @@ export function mountOpticalHistory(el, { oltId, onuIndex }) {
 
     // Current = the live SNMP value from the store, not a history row.
     function curCell() {
-        const live = findOnu(oltId, onuIndex);
+        const live = liveOf();
         const v = live?.status === 'online' && live.rxPowerDbm != null ? live.rxPowerDbm : null;
         return cell('Current', v, v == null ? (live ? 'ONU not online' : 'waiting for live data') : 'latest poll');
     }
@@ -267,7 +268,7 @@ export function mountOpticalHistory(el, { oltId, onuIndex }) {
         el.querySelectorAll('[data-range]').forEach(b => { b.classList.toggle('is-active', b.dataset.range === range); b.setAttribute('aria-selected', String(b.dataset.range === range)); });
         if (!last || last.range !== range) out.innerHTML = loading('Loading optical history…');
         try {
-            const h = await loadHistory(oltId, onuIndex, range, { force });
+            const h = await (fetcher ? fetcher(range) : loadHistory(oltId, onuIndex, range, { force }));
             if (!alive || my !== seq) return;
             last = { h, range };
             draw();

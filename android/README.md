@@ -37,18 +37,18 @@ A phone with the debug app must uninstall it before the first release app: they 
 
 The rules are in `Roles.kt` and follow `client/js/utils/roles.js` and `oltModules()` in `client/js/core/shell.js`. Change them together. They only decide what is shown: the server checks the role and areas on every request.
 
-| | Viewer | Billing | Technician | Lead technician | Admin / super admin |
+| | Technician | Lead technician | Administrator | SA(HAL) | Viewer |
 |---|---|---|---|---|---|
-| OLTs, ONUs, alerts, FTTH map | yes | yes | yes | yes | yes |
-| Service plan and price of an ONU | no | yes | yes | yes | yes |
-| Create plans, assign them to ONUs | no | yes | no | no | yes |
-| Home page with problems first | no | no | yes | yes | no |
-| Jobs (beta) | no | no | own jobs | assigns technicians | assigns both |
-| Routers | yes | no | no | no | yes |
-| Topology page | no | no | no | yes | yes |
-| Connect / disconnect | no | no | no | no | yes |
-| PON monitoring; ZTE discovery, registration, profiles, history | no | no | no | no | yes |
-| Users, areas, backup, activity log | no | no | no | no | yes |
+| Tabs (between Home and More) | Jobs, Clients, Map | OLT, Jobs, Map | Clients, Plans, Map | OLT, Routers, Map | OLT, Routers, Map |
+| Clients | look | edit | edit | edit | no |
+| Plans, due dates, payments | look | look | edit | edit | no |
+| Jobs (beta) | own jobs | own jobs, asks for jobs | no | gives jobs to a team | no |
+| Alerts (bell at the top), problems | no | yes | no | yes | no |
+| Own position always on the map | yes | yes | no | no | no |
+| Places on the map, topology page | look at the map | edit | edit clients | edit | look at the map |
+| OLTs and ONUs | no | look | no | everything | look |
+| Routers | no | no | no | everything | look |
+| Users, areas, backup, activity log | no | no | no | yes | no |
 
 ## How it works
 
@@ -60,8 +60,10 @@ Every page is native; the app contains no web pages.
 | `Screen.kt`, `Forms.kt`, `Ui.kt`, `Charts.kt` | Building blocks: pages, forms, look, dropdowns, charts |
 | `Screens.kt`, `AdminScreens.kt`, `RouterScreens.kt` | Home, alerts, settings; users, areas, backup; routers and PPPoE |
 | `OltScreens.kt`, `OnuScreens.kt`, `ZteScreens.kt` | OLTs, ONUs, and changes to a ZTE OLT |
-| `WorkScreens.kt` | Problems, service plans, jobs |
-| `MapScreens.kt`, `MapView.kt` | FTTH map, topology, CSV |
+| `Clients.kt` | Clients, plans, payments |
+| `WorkScreens.kt`, `PhotoProvider.kt` | Problems, jobs, photos of a job |
+| `MapScreens.kt`, `MapView.kt`, `Sheet.kt` | FTTH map, its drawer, the place picker |
+| `PlaceScreens.kt` | OTB, ODC, ODP, topology of all OLTs, CSV |
 | `AlertService.kt` | Alerts in the background |
 | `Live.kt`, `Api.kt`, `Models.kt` | WebSocket, REST calls, data |
 | `Settings.kt`, `res/raw/id.txt` | Theme, language, Indonesian texts |
@@ -73,7 +75,7 @@ Every page is native; the app contains no web pages.
 
 ## Background alerts
 
-The app keeps one connection to your own server, without Google services. Android requires a small permanent notification for this. It starts after sign-in and after a restart of the phone, and can be turned off under More > Settings.
+For SA(HAL), lead technicians and technicians (job messages). The app keeps one connection to your own server, without Google services. Android requires a small permanent notification for this. It starts after sign-in and after a restart of the phone, and can be turned off under More > Settings.
 
 For alerts that arrive on time:
 

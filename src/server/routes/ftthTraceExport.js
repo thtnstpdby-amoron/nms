@@ -24,10 +24,11 @@ const { audit, auditRefusal } = require('../../services/ftthAssetService.js');
 const { pool } = require('../../db/pool.js');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
+const { hasOltAccess, canEditCustomers } = require('../../utils/roles.js');
 const { csvChunks } = require('../../utils/csv.js');
 const { broadcastActivity } = require('./ftthAssets.js');
 
-// Export kinds that only topology editors may download.
+// Export kinds that only those who edit clients may download.
 const EDITOR_ONLY_EXPORTS = new Set(['customer']);
 
 function createFtthTraceExportRouter({ oltStore, getOltConnection = () => undefined, canAccessOlt, canEditTopology, now = Date.now }) {
@@ -59,7 +60,9 @@ function createFtthTraceExportRouter({ oltStore, getOltConnection = () => undefi
             if (!olt) return;
             const live = buildLiveSnapshot(getOltConnection(olt.id), now());
             res.set('Cache-Control', 'no-store');
-            res.json({ trace: assembleTrace(rows, { id: olt.id, name: olt.name }, live) });
+            const trace = assembleTrace(rows, { id: olt.id, name: olt.name }, live);
+            if (!hasOltAccess(req.session.role)) trace.hops = trace.hops.filter(h => h.kind !== 'olt');
+            res.json({ trace });
         } catch (err) {
             console.error(err);
             if (!res.headersSent) res.status(500).json({ error: 'Failed to build the trace.' });
@@ -77,7 +80,7 @@ function createFtthTraceExportRouter({ oltStore, getOltConnection = () => undefi
         // recorded as FAILED (who, which OLT, which kind; no customer data)
         // before the 403 goes out. If that row cannot be written the 403 is
         // still sent and the failure goes to the server log.
-        if (EDITOR_ONLY_EXPORTS.has(kind) && !canEditTopology(req.session)) {
+        if (EDITOR_ONLY_EXPORTS.has(kind) && !canEditCustomers(req.session.role)) {
             const body = { error: 'Only admin, SA(HAL) and lead-technician users can export customers.', code: 'FORBIDDEN' };
             try {
                 const row = await auditRefusal({

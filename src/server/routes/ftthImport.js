@@ -17,6 +17,7 @@
 
 const express = require('express');
 const { requireApiAuth } = require('../authMiddleware.js');
+const { canEditCustomers } = require('../../utils/roles.js');
 const ftthSchema = require('../../services/ftthSchema.js');
 const importer = require('../../services/ftthImportService.js');
 const { auditRefusal } = require('../../services/ftthAssetService.js');
@@ -49,7 +50,10 @@ function createFtthImportRouter({ oltStore, getOltConnection = () => undefined, 
             console.error(err);
             return res.status(500).json({ error: 'Failed to check the FTTH database.' });
         }
-        if (!canEditTopology(req.session)) return res.status(403).json({ error: 'You do not have permission to edit the FTTH network.' });
+        // A token belongs to the user who made the preview, so the later steps
+        // need no second look at the kind.
+        const clients = req.query.kind === undefined || req.query.kind === 'customer';
+        if (!(clients ? canEditCustomers(req.session.role) : canEditTopology(req.session))) return res.status(403).json({ error: 'You do not have permission to edit the FTTH network.' });
         const olt = oltStore.findOlt(req.params.oltId);
         if (!olt) return res.status(404).json({ error: 'OLT not found.' });
         if (!canAccessOlt(req.session, olt)) return res.status(403).json({ error: 'You do not have access to this OLT.' });

@@ -1,0 +1,171 @@
+// Clients: the people behind the devices. One record (ftth_customers) holds the
+// contact data, the plan, the due date and the place in the network; the state
+// of the device comes from the last poll in memory. No device is asked here.
+'use strict';
+
+const { pool } = require('../db/pool.js');
+const assets = require('./ftthAssetService.js');
+const removedOnus = require('../olt/removedOnus.js');
+const { buildLiveSnapshot, deviceState } = require('./ftthLiveStatus.js');
+const { currency } = require('./servicePlanService.js');
+const { hasOltAccess, hasRouterAccess, canManageBilling, inScope } = require('../utils/roles.js');
+
+const num = (v) => (v == null ? null : Number(v));
+
+function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
+    const oltsOf = (session) => oltStore.getOlts().filter(o => inScope(session, o));
+    const oltExists = (id) => !!oltStore.findOlt(id);
+
+    /** onuIndex -> state of the device, for one OLT. */
+    function devicesOf(oltId) {
+        const snap = buildLiveSnapshot(getOltConnection(oltId));
+        return new Map(snap.onus.map(o => [o.index, {
+            state: deviceState(o, snap.link.fresh), rxPowerDbm: snap.link.fresh ? o.rxPowerDbm : null,
+            since: o.lastOffline, name: o.name, serial: o.serial, pon: o.ponLabel
+        }]));
+    }
+
+    // What this user may know about a client. Technicians and administrators do
+    // not work with OLTs and routers, so they do not get those names either.
+    function toClient(row, session, device) {
+        const c = assets.customerOut(row);
+        const out = {
+            id: c.id, code: c.customerCode, name: c.name, phone: c.phone, phone2: c.phone2, email: c.email, address: c.address,
+            latitude: c.latitude, longitude: c.longitude,
+            area: c.areaName, odpId: c.odpId ?? c.onuOdpId, odp: c.odpName ?? c.onuOdpName, odpPort: c.odpPort,
+            installationStatus: c.installationStatus, serviceStatus: c.serviceStatus, installedOn: c.installedOn,
+            plan: row.service_plan_id == null ? null : {
+                id: row.service_plan_id, name: row.plan_name, price: Number(row.plan_price), currency: currency(),
+                downloadMbps: num(row.download_mbps), uploadMbps: num(row.upload_mbps)
+            },
+            dueOn: c.dueOn, lastPaidOn: c.lastPaidOn, pppoeUsername: row.pppoe_username ?? null, notes: c.technicianNotes,
+            device: c.onuIndex == null ? { state: 'none' } : {
+                state: device?.state ?? 'unknown', rxPowerDbm: device?.rxPowerDbm ?? null,
+                since: ['los', 'offline', 'power'].includes(device?.state) ? device.since : null
+            }
+        };
+        if (canManageBilling(session.role)) out.billingNotes = c.billingNotes;
+        if (hasOltAccess(session.role)) {
+            out.network = { oltId: c.oltId, oltName: oltStore.findOlt(c.oltId)?.name ?? null, onuIndex: c.onuIndex, pon: device?.pon ?? null };
+        }
+        if (hasRouterAccess(session.role) && row.pppoe_router_id) out.router = deviceStore.findRouter(row.pppoe_router_id)?.name ?? null;
+        return out;
+    }
+
+    async function list(session) {
+        const ids = oltsOf(session).map(o => o.id);
+        const { rows } = await pool.query(`${assets.CUSTOMER_SELECT} WHERE c.olt_id = ANY($1::text[]) ORDER BY lower(c.name), c.id`, [ids]);
+        const devices = new Map(ids.map(id => [id, devicesOf(id)]));
+        return rows.map(r => toClient(r, session, devices.get(r.olt_id)?.get(String(r.onu_index))));
+    }
+
+    /** `anyArea`: for somebody who works on a job of this client. */
+    async function find(id, session, { anyArea = false } = {}) {
+        const { rows } = await pool.query(`${assets.CUSTOMER_SELECT} WHERE c.id = $1`, [id]);
+        const row = rows[0];
+        const olt = row && oltStore.findOlt(row.olt_id);
+        return olt && (anyArea || inScope(session, olt)) ? row : null;
+    }
+
+    async function detail(id, session, options) {
+        const row = await find(id, session, options);
+        if (!row) return null;
+        const client = toClient(row, session, devicesOf(row.olt_id).get(String(row.onu_index)));
+        const live = row.onu_index == null ? null : (getOltConnection(row.olt_id)?.onus ?? []).find(o => String(o.index) === String(row.onu_index));
+        if (live && client.device.state !== 'unknown') {
+            Object.assign(client.device, {
+                txPowerDbm: num(live.txPowerDbm), temperatureC: num(live.temperatureC), voltageV: num(live.voltageV), biasCurrentMa: num(live.biasCurrentMa),
+                distanceMeters: num(live.distanceMeters)
+            });
+        }
+        if (live) {
+            Object.assign(client.device, {
+                name: live.name ?? null, serial: live.displaySerial ?? live.serial ?? null, model: live.model ?? null,
+                lastOnline: live.lastOnline ?? null, lastOffline: live.lastOffline ?? null, lastOfflineReason: live.lastOfflineReason ?? null
+            });
+        }
+        // The way to the client, for whoever has to find it.
+        const { rows: way } = await pool.query(
+            `SELECT d.id AS odp_id, d.name AS odp, d.latitude, d.longitude, dc.code AS odc_code, dc.name AS odc, t.code AS otb_code, t.name AS otb
+               FROM odps d LEFT JOIN ftth_odcs dc ON dc.id = d.odc_id LEFT JOIN ftth_otbs t ON t.id = dc.otb_id WHERE d.id = $1`, [client.odpId]);
+        const w = way[0];
+        client.way = w ? {
+            odp: w.odp, odpLatitude: num(w.latitude), odpLongitude: num(w.longitude),
+            odc: w.odc ? `${w.odc_code} ${w.odc}` : null, otb: w.otb ? `${w.otb_code} ${w.otb}` : null
+        } : null;
+        return client;
+    }
+
+    /** Devices that no client record points at. */
+    async function devicesWithoutClient(session) {
+        const olts = oltsOf(session);
+        const { rows } = await pool.query('SELECT olt_id, onu_index FROM ftth_customers WHERE onu_index IS NOT NULL AND olt_id = ANY($1::text[])', [olts.map(o => o.id)]);
+        const taken = new Set(rows.map(r => `${r.olt_id}|${r.onu_index}`));
+        return olts.flatMap(olt => (removedOnus.filter(olt.id, getOltConnection(olt.id)?.onus) ?? [])
+            .filter(o => !taken.has(`${olt.id}|${o.index}`))
+            .map(o => ({ oltId: olt.id, index: String(o.index), name: o.name || null, serial: o.displaySerial ?? o.serial ?? null })));
+    }
+
+    /** One client for every device that has none yet. Returns how many. */
+    async function createFromDevices(session) {
+        const byOlt = Map.groupBy(await devicesWithoutClient(session), d => d.oltId);
+        let created = 0;
+        for (const [oltId, devices] of byOlt) {
+            const { result } = await assets.withOltWrite(oltId, { oltExists }, async (db, tx) => {
+                const columns = [devices.map(d => d.index), devices.map(d => (d.name || d.serial || d.index).trim().slice(0, 128) || d.index), devices.map(d => d.serial?.slice(0, 64) ?? null)];
+                await db.query('INSERT INTO onus (olt_id, onu_index) SELECT $1, unnest($2::text[]) ON CONFLICT (olt_id, onu_index) DO NOTHING', [oltId, columns[0]]);
+                const first = Number((await assets.nextCustomerCode(db)).slice(1));
+                const { rows } = await db.query(
+                    `INSERT INTO ftth_customers (olt_id, customer_code, name, onu_index, onu_serial_snapshot, onu_bound_at, odp_id, service_plan_id, installation_status, service_status)
+                     SELECT $1, 'C' || lpad(($5::int + x.n - 1)::text, 5, '0'), x.name, x.onu_index, x.serial, now(), o.odp_id, o.service_plan_id, 'active', 'active'
+                       FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS x (onu_index, name, serial, n)
+                       JOIN onus o ON o.olt_id = $1 AND o.onu_index = x.onu_index
+                      WHERE NOT EXISTS (SELECT 1 FROM ftth_customers c WHERE c.olt_id = $1 AND c.onu_index = x.onu_index)
+                     RETURNING id`, [oltId, ...columns, first]);
+                await db.query('UPDATE onus SET service_plan_id = NULL, service_plan_at = NULL WHERE olt_id = $1 AND service_plan_id IS NOT NULL AND onu_index = ANY($2::text[])', [oltId, columns[0]]);
+                await tx.audit({ session, action: 'CREATE_CUSTOMERS_FROM_DEVICES', targetType: 'olt', targetId: oltId, detail: { count: rows.length } });
+                return rows.length;
+            });
+            created += result;
+        }
+        return created;
+    }
+
+    /** What the client form offers. */
+    async function options(session) {
+        const olts = oltsOf(session);
+        const { rows } = await pool.query(
+            `SELECT o.id, o.name, a.name AS area, a.olt_id, o.splitter_ports, ftth_odp_used(o.id) AS used, u.taken
+               FROM odps o JOIN olt_areas a ON a.id = o.area_id
+               LEFT JOIN LATERAL (SELECT array_agg(c.odp_port) AS taken FROM ftth_customers c WHERE c.odp_id = o.id AND c.odp_port IS NOT NULL) u ON true
+              WHERE a.olt_id = ANY($1::text[]) ORDER BY a.name, o.name`, [olts.map(o => o.id)]);
+        return {
+            networks: olts.map(o => ({ id: o.id, name: o.name })),
+            odps: rows.map(o => ({ id: o.id, oltId: o.olt_id, name: o.name, area: o.area, splitterPorts: o.splitter_ports, usedPorts: Number(o.used), takenPorts: o.taken ?? [] })),
+            devices: await devicesWithoutClient(session)
+        };
+    }
+
+    // Changes many clients at once, all or none. Returns how many, or null when
+    // one of them is gone or not in the areas of this user.
+    async function bulk(session, ids, change) {
+        const sets = {
+            plan: 'service_plan_id = $3::int',
+            due: 'due_on = $3::date',
+            status: 'service_status = $3::text',
+            // The day of the month stays, also when somebody pays late.
+            paid: `due_on = (COALESCE(due_on, CURRENT_DATE) + interval '1 month')::date, last_paid_on = CURRENT_DATE`
+        };
+        const values = [ids, oltsOf(session).map(o => o.id), ...(change.action === 'paid' ? [] : [change.value])];
+        const { rows } = await pool.query(
+            `WITH wanted AS (SELECT id FROM ftth_customers WHERE id = ANY($1::int[]) AND olt_id = ANY($2::text[]) FOR UPDATE)
+             UPDATE ftth_customers SET ${sets[change.action]}, updated_at = now()
+              WHERE id IN (SELECT id FROM wanted) AND (SELECT count(*) FROM wanted) = cardinality($1::int[])
+             RETURNING id`, values);
+        return rows.length === ids.length ? rows.length : null;
+    }
+
+    return { list, find, detail, devicesWithoutClient, createFromDevices, options, bulk };
+}
+
+module.exports = { createCustomerService };

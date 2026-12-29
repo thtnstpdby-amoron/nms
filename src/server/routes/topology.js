@@ -5,6 +5,7 @@ const deviceStore = require('../../devices/deviceStore.js');
 const topologyService = require('../../services/topologyService.js');
 const { logActivity } = require('../../services/activityLogger.js');
 const { canSeeDevice } = require('../../utils/areaAccess.js');
+const { canAccessOlt, canEditNetwork, isSuperAdmin } = require('../../utils/roles.js');
 const onuHistory = require('../../services/onuHistoryService.js');
 const pppoeTraffic = require('../../services/pppoeTrafficService.js');
 const onuWeb = require('../../services/onuWebGateway.js');
@@ -53,28 +54,19 @@ function sendRefusal(res, err) {
 
 const oltExists = (id) => !!oltStore.findOlt(id);
 
-function canAccessOlt(session, olt) {
-    if (!session || !olt) return false;
-    if (session.role === 'SA(HAL)') return true;
-    if (!olt.area) return false;
-    return Array.isArray(session.areas) && session.areas.includes(olt.area);
-}
-
 function requireTopologyEditor(req, res, next) {
-    const role = req.session?.role;
-    if (role === 'admin' || role === 'SA(HAL)' || role === 'lead-technician') return next();
+    if (canEditNetwork(req.session?.role)) return next();
     res.status(403).json({ error: 'You do not have permission to edit topology.' });
 }
 
 // PPPoE accounts live on routers, not OLTs -- linking an ONU to one is a
 // router-management action, not a topology-editing one, so it follows
-// the same admin/SA(HAL)-only rule as the PPPoE Secrets page itself
+// the same SA(HAL)-only rule as the PPPoE Secrets page itself
 // rather than requireTopologyEditor (which also lets lead-technicians
 // in, since that role only ever covers OLT-side topology).
-function requireAdminPrivileges(req, res, next) {
-    const role = req.session?.role;
-    if (role === 'admin' || role === 'SA(HAL)') return next();
-    res.status(403).json({ error: 'Administrator permission is required.' });
+function requireSuperAdmin(req, res, next) {
+    if (isSuperAdmin(req.session?.role)) return next();
+    res.status(403).json({ error: 'SA(HAL) permission is required.' });
 }
 
 // Read-only traffic for one ONU, from the PPPoE session interface of the
@@ -131,7 +123,7 @@ router.post('/olts/:oltId/onus/:onuIndex/web', requireApiAuth, async (req, res) 
     const { oltId, onuIndex } = req.params;
     const olt = loadOlt(oltId, req, res);
     if (!olt) return;
-    if (['viewer', 'billing'].includes(req.session.role)) return res.status(403).json({ error: 'Your role cannot open ONU web pages.' });
+    if (!canEditNetwork(req.session.role)) return res.status(403).json({ error: 'Your role cannot open ONU web pages.' });
     if (!onuHistory.isValidOnuIndex(onuIndex)) return res.status(400).json({ error: 'Invalid ONU index.' });
 
     try {
@@ -162,7 +154,7 @@ function loadOlt(oltId, req, res) {
     return olt;
 }
 
-router.get('/olts/:oltId/routers', requireApiAuth, requireAdminPrivileges, async (req, res) => {
+router.get('/olts/:oltId/routers', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const olt = loadOlt(req.params.oltId, req, res);
     if (!olt) return;
     try {
@@ -174,7 +166,7 @@ router.get('/olts/:oltId/routers', requireApiAuth, requireAdminPrivileges, async
     }
 });
 
-router.put('/olts/:oltId/routers', requireApiAuth, requireAdminPrivileges, async (req, res) => {
+router.put('/olts/:oltId/routers', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const olt = loadOlt(req.params.oltId, req, res);
     if (!olt) return;
     const routerIds = Array.isArray(req.body?.routerIds) ? [...new Set(req.body.routerIds.map(String))] : null;
@@ -556,7 +548,7 @@ router.post('/olts/:oltId/onus/bulk-assign', requireApiAuth, requireTopologyEdit
 
 // Links an ONU manually to a PPPoE secret or a static ARP entry. Manual
 // links are protected from the automatic MAC matching job.
-router.put('/olts/:oltId/onus/:onuIndex/pppoe', requireApiAuth, requireAdminPrivileges, async (req, res) => {
+router.put('/olts/:oltId/onus/:onuIndex/pppoe', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const olt = loadOlt(req.params.oltId, req, res);
     if (!olt) return;
 

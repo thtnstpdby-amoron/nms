@@ -10,7 +10,9 @@
 
 import { store } from '../core/store.js';
 import { openAddOltWindow } from '../components/oltCards.js';
-import { hasAdminPrivileges, hasRouterAccess } from '../utils/roles.js';
+import { isSuperAdmin, hasRouterAccess, canSeeAlerts, canSeeJobs } from '../utils/roles.js';
+import { mountJobsCard } from '../components/jobForm.js';
+import { mountProblemsCard } from '../components/problemsCard.js';
 import { formatBytes } from '../utils/formatters.js';
 import { notificationItemHtml } from '../core/shell.js';
 import {
@@ -31,8 +33,10 @@ function labelAction(action) {
 }
 
 export function renderDashboardPage({ appView }) {
+    const user = store.currentUser;
+    const alerts = canSeeAlerts(user);
     const isTechnician = !hasRouterAccess(store.currentUser);
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
 
     appView.innerHTML = `
         <div class="page dashboard">
@@ -48,6 +52,8 @@ export function renderDashboardPage({ appView }) {
             })}
 
             <div id="dash-alerts" class="stack"></div>
+
+            <div id="dash-jobs"></div>
 
             <section class="kpi-grid" id="dash-kpis" aria-label="Key metrics"></section>
 
@@ -87,6 +93,8 @@ export function renderDashboardPage({ appView }) {
                 </section>
             </div>
 
+            <div id="dash-problems"></div>
+
             <div class="grid grid-dash">
                 ${isTechnician ? '' : `
                 <section class="card" aria-labelledby="traffic-title">
@@ -107,7 +115,7 @@ export function renderDashboardPage({ appView }) {
                     </div>
                 </section>`}
 
-                <section class="card ${isTechnician ? 'span-all' : ''}" aria-labelledby="events-title">
+                <section class="card ${isTechnician ? 'span-all' : ''}" aria-labelledby="events-title" ${alerts ? '' : 'hidden'}>
                     <div class="card-header">
                         <div class="card-header-title">${icon('bell')}<h3 id="events-title">Recent Events</h3></div>
                         <div class="segmented" role="tablist">
@@ -130,6 +138,8 @@ export function renderDashboardPage({ appView }) {
     let traffic = null;
     let trafficSource = 'all';
     const trafficSamples = [];
+    const stopJobs = canSeeJobs(user) ? mountJobsCard($('dash-jobs'), { mine: !canEdit }) : null;
+    const stopProblems = alerts ? mountProblemsCard($('dash-problems')) : null;
     let lastTrafficSig = '';
 
     /* ---------- data helpers ---------- */
@@ -510,6 +520,8 @@ export function renderDashboardPage({ appView }) {
 
     return () => {
         alive = false;
+        stopJobs?.();
+        stopProblems?.();
         store.unsubscribe(onStore);
         clearInterval(detailTimer);
         clearInterval(wsTimer);

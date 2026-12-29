@@ -4,39 +4,40 @@ export const ROLE_LABELS = {
     admin: 'Administrator',
     technician: 'Technician',
     'lead-technician': 'Lead Technician',
-    billing: 'Billing',
     viewer: 'Viewer',
     [SUPER_ADMIN_ROLE]: 'SA(HAL)',
+};
+
+/** One line per role, for the user form. */
+export const ROLE_HINTS = {
+    [SUPER_ADMIN_ROLE]: 'SA(HAL): everything, in every area',
+    admin: 'Administrator: clients, plans, payments, map (no OLTs or routers)',
+    'lead-technician': 'Lead Technician: OLTs, map, topology, clients, alerts; asks for jobs',
+    technician: 'Technician: own jobs, clients (look only), map',
+    viewer: 'Viewer: looks at OLTs, routers and the map',
 };
 
 export function roleLabel(role) {
     return ROLE_LABELS[role] || role || 'Viewer';
 }
 
-export function isSuperAdmin(user) {
-    return user?.role === SUPER_ADMIN_ROLE;
-}
-
-export function isAdmin(user) {
-    return user?.role === 'admin';
-}
-
-export function hasAdminPrivileges(user) {
-    return isAdmin(user) || isSuperAdmin(user);
-}
-
-export function isLeadTechnician(user) {
-    return user?.role === 'lead-technician';
-}
-
 /* The same rules as src/utils/roles.js; the server checks them again. */
-export const hasRouterAccess = (user) => !['technician', 'lead-technician', 'billing'].includes(user?.role);
-export const canManagePlans = (user) => hasAdminPrivileges(user) || user?.role === 'billing';
-export const canSeePlans = (user) => canManagePlans(user) || ['technician', 'lead-technician'].includes(user?.role);
-export const canAssignJobs = (user) => hasAdminPrivileges(user) || isLeadTechnician(user);
-export const canSeeJobs = (user) => canAssignJobs(user) || user?.role === 'technician';
-export const canOpenOnuWeb = (user) => !['viewer', 'billing'].includes(user?.role);
+const is = (...roles) => (user) => roles.includes(user?.role);
+const SA = SUPER_ADMIN_ROLE, LEAD = 'lead-technician', TECH = 'technician';
 
-export function canEditTopology(user) {
-    return hasAdminPrivileges(user) || isLeadTechnician(user);
-}
+/** Devices, users, areas, backups, activity log. */
+export const isSuperAdmin = is(SA);
+export const isLeadTechnician = is(LEAD);
+export const hasOltAccess = is(SA, LEAD, 'viewer');
+export const hasRouterAccess = is(SA, 'viewer');
+export const canSeeAlerts = is(SA, LEAD);
+export const canEditTopology = is(SA, LEAD);
+export const canOpenOnuWeb = is(SA, LEAD);
+export const canSeeCustomers = is(SA, 'admin', LEAD, TECH);
+export const canEditCustomers = is(SA, 'admin', LEAD);
+export const canManagePlans = is(SA, 'admin');
+export const canSeeJobs = is(SA, LEAD, TECH);
+export const canAssignJobs = is(SA);
+export const canRequestJobs = is(LEAD);
+/** People who work outside: the map always shows where they are. */
+export const worksOutside = is(LEAD, TECH);

@@ -16,13 +16,13 @@ async function main() {
 
     try {
 
-        await authService.createUser(username, password, authService.ROLES.SUPER_ADMIN);
+        await authService.createUser(username, password, authService.ROLES.SUPER_ADMIN, { first: true });
         console.log(`[SEED] Created SA(HAL) user "${username}". ${process.argv[3] ? '' : 'Using default password -- change it after logging in.'}`);
     } catch (err) {
         if (err.code === '23505') {
             console.log(`[SEED] User "${username}" already exists, nothing to do.`);
         } else if (err.code === 'SUPER_ADMIN_EXISTS') {
-            console.log('[SEED] A SA(HAL) account already exists -- nothing to do. Use the promote endpoint if you need to hand off the seat.');
+            console.log('[SEED] A SA(HAL) account already exists -- nothing to do.');
         } else {
             console.error('[SEED] Failed:', err.message);
             process.exit(1);

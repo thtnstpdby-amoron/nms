@@ -14,6 +14,8 @@
 // Phase 2B-3a: "Trace" on a customer shows Customer -> ONU -> ODP -> ODC ->
 // OTB -> OLT from GET /api/ftth/customers/:id/trace (read-only). Links that
 // are not recorded are shown as "Not linked"; nothing is guessed.
+import { store } from '../../core/store.js';
+import { hasOltAccess } from '../../utils/roles.js';
 import { icon, esc, toast, confirmDialog, fmtDateTime, onuStatusBadge } from '../../utils/ui.js';
 import { showConflictNotice, isConflict } from '../conflictNotice.js';
 import {
@@ -86,8 +88,8 @@ const statusOptions = (map) => Object.entries(map).map(([k, m]) => [k, m.label])
 
 /* ------------------------------------------------------------------ the panel */
 // ctx: {
-//   panel, oltId, canEdit(),
-//   data(): { assets, odps, areas, findOdp(id), liveOnu(index) },
+//   panel, canEdit(kind),
+//   data(oltId): { assets, odps, areas, liveOnu(index) } of one OLT,
 //   map: { pick(label, cb), cancelPick(), showCandidates(result, { chosenId, onPick }), chooseCandidate(id), clearCandidates(), centre() },
 //   onSaved({ kind, id, deleted }), onClose(), selectOdp(id), selectAsset(kind, id)
 // }
@@ -97,6 +99,8 @@ export function createAssetPanel(ctx) {
     let busy = false;
     let token = 0;              // bumped on every view change: drops answers meant for an older view
     let portSeq = 0;            // latest port-list request
+    let olt = null;             // the OLT of the record shown or being added
+    const byOlt = hasOltAccess(store.currentUser);
     let nearestSeq = 0;         // latest nearest-ODP search
 
     function show(html) {
@@ -134,22 +138,23 @@ export function createAssetPanel(ctx) {
         ctx.map.cancelPick();
         ctx.map.clearCandidates();
         ctx.map.clearTrace?.();
-        const title = kind === 'otb' ? 'OTB' : kind === 'odc' ? 'ODC' : 'Customer';
+        const title = kind === 'otb' ? 'OTB' : kind === 'odc' ? 'ODC' : 'Client';
         show(loadingHtml(title));
         const r = await api('GET', `/api/ftth/${kind === 'customer' ? 'customers' : `${kind}s`}/${enc(id)}`);
         if (my !== token) return;
         if (!r.ok) { show(errorHtml(title, r.status === 404 ? `This ${title} no longer exists.` : r.body?.error || 'Could not load the record.')); return; }
         const item = r.body[kind];
         view.item = item;
+        olt = item.oltId;
         show(kind === 'otb' ? otbDetail(item) : kind === 'odc' ? odcDetail(item) : customerDetail(item));
     }
 
     function editActions(kind) {
-        if (!ctx.canEdit()) return '';
+        if (!ctx.canEdit(kind)) return '';
         return `
             <div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm btn-primary" data-act="edit">${icon('edit', { size: 14 })}Edit</button>
-                <button type="button" class="btn btn-sm btn-danger-outline" data-act="delete">${icon('trash', { size: 14 })}Delete ${kind === 'customer' ? 'customer' : kind.toUpperCase()}</button>
+                <button type="button" class="btn btn-sm btn-danger-outline" data-act="delete">${icon('trash', { size: 14 })}Delete ${kind === 'customer' ? 'client' : kind.toUpperCase()}</button>
             </div>`;
     }
 
@@ -204,14 +209,14 @@ export function createAssetPanel(ctx) {
     }
 
     function customerDetail(c) {
-        const live = c.onuIndex ? ctx.data().liveOnu(c.onuIndex) : null;
+        const live = c.onuIndex ? ctx.data(olt).liveOnu(c.onuIndex) : null;
         const onuLine = c.onuIndex
-            ? `${esc(c.onuIndex)}${live?.name ? ` · ${esc(live.name)}` : ''} ${live?.inPoll ? onuStatusBadge(live.status, { small: true }) : '<span class="text-muted">(no current status)</span>'}`
+            ? `${esc(c.onuIndex)}${live?.name ? ` · ${esc(live.name)}` : ''} ${live?.inPoll ? `${onuStatusBadge(live.status, { small: true })} ${typeof live.rxPowerDbm === 'number' ? `${live.rxPowerDbm.toFixed(2)} dBm` : ''}` : '<span class="text-muted">(no current status)</span>'}`
             : '<span class="text-muted">No ONU yet</span>';
         const onuOdpNote = c.onuIndex && c.odpId != null && c.onuOdpId == null
             ? `<div class="ftth-note">${icon('info', { size: 14 })}<span>The ONU is not linked to an ODP in Topology. You can link it to ODP “${esc(c.odpName)}” there (Topology → Assign ONU).</span></div>` : '';
         return `
-            ${head('user', c.customerCode, `Customer · ${esc(c.name)}`)}
+            ${head('user', c.customerCode, `Client · ${esc(c.name)}`)}
             <div class="ftth-badges">
                 <span class="ftth-badge-label">Installation</span>${badge(INSTALLATION_STATUS[c.installationStatus], c.installationStatus)}
                 <span class="ftth-badge-label">Service</span>${badge(SERVICE_STATUS[c.serviceStatus], c.serviceStatus)}
@@ -220,7 +225,6 @@ export function createAssetPanel(ctx) {
                 <dt>Phone</dt><dd>${val(c.phone)}</dd>
                 <dt>Address</dt><dd>${val(c.address)}</dd>
                 <dt>Location</dt><dd>${locText(c)}</dd>
-                <dt>Package</dt><dd>${val(c.servicePackage)}</dd>
                 <dt>ODP</dt><dd>${c.odpId ? `<a href="#" data-goto-odp="${c.odpId}">${esc(c.odpName)}</a>${c.odpPort ? ` · port ${esc(c.odpPort)}` : ' · <span class="text-muted">no port yet</span>'}` : '<span class="text-muted">Not chosen yet</span>'}</dd>
                 <dt>ONU</dt><dd>${onuLine}</dd>
                 ${c.onuSerialSnapshot ? `<dt>ONU serial</dt><dd>${esc(c.onuSerialSnapshot)} <span class="text-muted">(when bound${c.onuBoundAt ? `, ${esc(fmtDateTime(c.onuBoundAt))}` : ''})</span></dd>` : ''}
@@ -232,7 +236,9 @@ export function createAssetPanel(ctx) {
             ${editActions('customer')}
             <div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm" data-act="trace">${icon('topology', { size: 14 })}Trace</button>
-                ${c.onuIndex ? `<a class="btn btn-sm" href="#/olt/${enc(ctx.oltId)}/onu/${enc(c.onuIndex)}">${icon('arrowUpRight', { size: 14 })}ONU details</a>` : ''}
+                <a class="btn btn-sm" href="#/client?id=${c.id}">${icon('user', { size: 14 })}Client page</a>
+                ${c.latitude != null ? `<a class="btn btn-sm" href="https://www.google.com/maps/dir/?api=1&destination=${c.latitude},${c.longitude}" target="_blank" rel="noopener noreferrer">${icon('external', { size: 14 })}Directions</a>` : ''}
+                ${c.onuIndex && byOlt ? `<a class="btn btn-sm" href="#/olt/${enc(olt)}/onu/${enc(c.onuIndex)}">${icon('arrowUpRight', { size: 14 })}ONU details</a>` : ''}
             </div>`;
     }
 
@@ -248,7 +254,7 @@ export function createAssetPanel(ctx) {
         const r = await api('GET', `/api/ftth/customers/${enc(id)}/trace`);
         if (my !== token) return;
         if (!r.ok) {
-            show(`${errorHtml('Trace', r.status === 404 ? 'This customer no longer exists.' : r.body?.error || 'Could not build the trace.')}
+            show(`${errorHtml('Trace', r.status === 404 ? 'This client no longer exists.' : r.body?.error || 'Could not build the trace.')}
                 <div class="ftth-detail-actions"><button type="button" class="btn btn-sm" data-act="trace-back">${icon('arrowLeft', { size: 14 })}Back</button>
                 <button type="button" class="btn btn-sm" data-act="trace">${icon('refresh', { size: 14 })}Try again</button></div>`);
             return;
@@ -262,7 +268,7 @@ export function createAssetPanel(ctx) {
         if (h.state !== 'linked') return '';
         if (h.kind === 'odp') return `<a href="#" class="ftth-hop-open" data-goto-odp="${h.id}">Open</a>`;
         if (h.kind === 'odc' || h.kind === 'otb') return `<a href="#" class="ftth-hop-open" data-goto-asset="${h.kind}:${h.id}">Open</a>`;
-        if (h.kind === 'onu') return `<a class="ftth-hop-open" href="#/olt/${enc(ctx.oltId)}/onu/${enc(h.onuIndex)}">Open</a>`;
+        if (h.kind === 'onu') return !byOlt ? '' : `<a class="ftth-hop-open" href="#/olt/${enc(olt)}/onu/${enc(h.onuIndex)}">Open</a>`;
         return '';
     }
 
@@ -305,14 +311,14 @@ export function createAssetPanel(ctx) {
             ${head('topology', 'Trace', `${esc(customer.code)} · ${esc(customer.name)}`)}
             <div class="ftth-trace-summary ${t.complete ? 'is-complete' : 'is-partial'}">${icon(t.complete ? 'checkCircle' : 'alertCircle', { size: 14 })}<span>${esc(traceSummary(t))}</span></div>
             ${warn}
-            <ol class="ftth-hops" aria-label="Trace from customer to OLT">${rows}</ol>
+            <ol class="ftth-hops" aria-label="Trace from client to OLT">${rows}</ol>
             ${notes}
             <p class="ftth-trace-foot">${located > 1
                 ? 'Dashed lines on the map join recorded records in a straight line. They are not cable routes.'
                 : 'Fewer than two records in this chain have a location, so nothing is drawn on the map.'}
                 ONU status, serial and PON come from the last poll held by the NMS; nothing is sent to the OLT.</p>
             <div class="ftth-detail-actions">
-                <button type="button" class="btn btn-sm" data-act="trace-back">${icon('arrowLeft', { size: 14 })}Back to customer</button>
+                <button type="button" class="btn btn-sm" data-act="trace-back">${icon('arrowLeft', { size: 14 })}Back to client</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-act="trace">${icon('refresh', { size: 14 })}Refresh</button>
             </div>`;
     }
@@ -333,8 +339,9 @@ export function createAssetPanel(ctx) {
 
     const section = (title, inner) => `<fieldset class="ftth-fieldset"><legend>${esc(title)}</legend><div class="form-grid">${inner}</div></fieldset>`;
 
-    function openOtb(item = null) {
+    function openOtb(item = null, oltId = item?.oltId) {
         token++;
+        olt = oltId;
         view = { kind: 'otb', mode: 'form', item };
         const t = item || {};
         show(formShell(item ? `Edit ${t.code}` : 'Add OTB', 'Optical termination box', 'server', `
@@ -354,11 +361,12 @@ export function createAssetPanel(ctx) {
         `, item ? 'Save OTB' : 'Add OTB'));
     }
 
-    function openOdc(item = null) {
+    function openOdc(item = null, oltId = item?.oltId) {
         token++;
+        olt = oltId;
         view = { kind: 'odc', mode: 'form', item };
         const d = item || {};
-        const otbs = ctx.data().assets.otbs;
+        const otbs = ctx.data(olt).assets.otbs;
         show(formShell(item ? `Edit ${d.code}` : 'Add ODC', 'Optical distribution cabinet', 'archive', `
             ${section('ODC', `
                 ${field('code', 'Code', control('code', { value: d.code, max: 64, required: true, placeholder: 'ODC-01' }), { required: true })}
@@ -377,14 +385,15 @@ export function createAssetPanel(ctx) {
     }
 
     // ODPs stay in Topology; this form uses the Topology API.
-    function openOdp(item = null) {
+    function openOdp(item = null, oltId = item?.oltId) {
         token++;
+        olt = oltId;
         view = { kind: 'odp', mode: 'form', item };
-        const { areas, assets } = ctx.data();
+        const { areas, assets } = ctx.data(olt);
         const o = item || {};
         if (!item && !areas.length) {
             show(`${head('pin', 'Add ODP', 'Topology')}<div class="ftth-note is-warning">${icon('alert', { size: 14 })}<span>ODPs belong to an area. This OLT has no area yet: create one in Topology first.</span></div>
-                <div class="ftth-detail-actions"><a class="btn btn-sm btn-primary" href="#/olt/${enc(ctx.oltId)}/topology">${icon('topology', { size: 14 })}Open Topology</a></div>`);
+                <div class="ftth-detail-actions"><a class="btn btn-sm btn-primary" href="#/olt/${enc(olt)}/topology">${icon('topology', { size: 14 })}Open Topology</a></div>`);
             return;
         }
         show(formShell(item ? `Edit ${o.name}` : 'Add ODP', 'Stored in Topology', 'pin', `
@@ -399,21 +408,21 @@ export function createAssetPanel(ctx) {
         `, item ? 'Save ODP' : 'Add ODP'));
     }
 
-    async function openCustomer(item = null) {
+    async function openCustomer(item = null, oltId = item?.oltId) {
         const my = ++token;
+        olt = oltId;
         view = { kind: 'customer', mode: 'form', item, onus: null, ports: null, nearest: null, radius: DEFAULT_RADIUS, chosenId: item?.odpId ?? null };
         const c = item || {};
-        const { odps } = ctx.data();
+        const { odps } = ctx.data(olt);
         const byArea = new Map();
         for (const o of odps) { if (!byArea.has(o.areaName)) byArea.set(o.areaName, []); byArea.get(o.areaName).push(o); }
         const odpOptions = `<option value="">No ODP yet</option>` + [...byArea.entries()].map(([area, list]) =>
             `<optgroup label="${esc(area || 'No area')}">${list.map(o => `<option value="${o.id}"${String(o.id) === String(c.odpId ?? '') ? ' selected' : ''}>${esc(o.name)} — ${o.splitterPorts ? `${o.used}/${o.splitterPorts}` : `${o.used}/? (capacity unknown)`}</option>`).join('')}</optgroup>`).join('');
-        show(formShell(item ? `Edit ${c.customerCode}` : 'Add customer', 'Customer record', 'user', `
-            ${section('Customer', `
-                ${field('customerCode', 'Customer code', control('customerCode', { value: c.customerCode, max: 64, required: true, placeholder: 'CUST-0001' }), { required: true, hint: 'Unique across all OLTs.' })}
+        show(formShell(item ? `Edit ${c.customerCode}` : 'Add client', 'Client record', 'user', `
+            ${section('Client', `
+                ${field('customerCode', 'Client number', control('customerCode', { value: c.customerCode, max: 64 }), { hint: item ? '' : 'Empty = the next number.' })}
                 ${field('name', 'Name', control('name', { value: c.name, max: 128, required: true }), { required: true })}
-                ${field('phone', 'Phone (optional)', control('phone', { type: 'tel', value: c.phone, max: 32, placeholder: '+62 812 3456 7890' }))}
-                ${field('servicePackage', 'Service package (optional)', control('servicePackage', { value: c.servicePackage, max: 64, placeholder: 'e.g. 50 Mbps' }))}`)}
+                ${field('phone', 'Phone (optional)', control('phone', { type: 'tel', value: c.phone, max: 32, placeholder: '+62 812 3456 7890' }), { span2: true, hint: 'Plan, due date and more: on the Clients page.' })}`)}
             ${section('Location', `
                 ${field('address', 'Address', control('address', { value: c.address, max: 500 }), { span2: true })}
                 ${locationFields(c, 'customer')}`)}
@@ -440,10 +449,10 @@ export function createAssetPanel(ctx) {
                 ${field('serviceStatus', 'Service status', control('serviceStatus', { value: c.serviceStatus ?? 'not_started', options: statusOptions(SERVICE_STATUS) }))}
                 ${field('installedOn', 'Installation date', control('installedOn', { type: 'date', value: c.installedOn ?? '' }))}`)}
             ${section('Technician notes', field('technicianNotes', 'Notes', control('technicianNotes', { type: 'textarea', value: c.technicianNotes, max: 4000 }), { span2: true }))}
-        `, item ? 'Save customer' : 'Add customer'));
+        `, item ? 'Save client' : 'Add client'));
 
         loadPorts(c.odpId ?? null, c.odpPort ?? null);
-        const r = await api('GET', `/api/ftth/olts/${enc(ctx.oltId)}/onu-options`);
+        const r = await api('GET', `/api/ftth/olts/${enc(olt)}/onu-options`);
         if (my !== token || view?.kind !== 'customer') return;
         const sel = panel.querySelector('#f-onuIndex');
         if (!r.ok) { sel.innerHTML = '<option value="">ONU list unavailable</option>'; return; }
@@ -506,7 +515,7 @@ export function createAssetPanel(ctx) {
         const seq = ++nearestSeq;
         box.innerHTML = `<div class="ftth-empty-list">Searching ODPs within ${radiusLabel(view.radius)}…</div>`;
         const qs = `lat=${at.lat}&lng=${at.lng}&radius=${view.radius}${view.item?.id ? `&customerId=${enc(view.item.id)}` : ''}`;
-        const r = await api('GET', `/api/ftth/olts/${enc(ctx.oltId)}/nearest-odps?${qs}`);
+        const r = await api('GET', `/api/ftth/olts/${enc(olt)}/nearest-odps?${qs}`);
         if (my !== token || seq !== nearestSeq || view?.kind !== 'customer') return;
         if (!r.ok) { box.innerHTML = `<div class="ftth-note is-danger">${icon('alertCircle', { size: 14 })}<span>${esc(r.body?.error || 'The search failed.')}</span></div>`; return; }
         view.nearest = r.body;
@@ -598,7 +607,7 @@ export function createAssetPanel(ctx) {
         const kind = view.kind;
         const item = view.item;
         // Required fields, checked again by the server.
-        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['customerCode', 'name'] }[kind];
+        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['name'] }[kind];
         for (const k of required) if (!String(values[k] ?? '').trim()) return fieldError(k, 'This field is required.');
         const latS = String(values.latitude ?? '').trim();
         const lngS = String(values.longitude ?? '').trim();
@@ -610,15 +619,15 @@ export function createAssetPanel(ctx) {
             const p = formPayload(values, kind === 'otb' ? OTB_FIELDS : ODC_FIELDS);
             body = item ? changedOnly(p, item) : p;
             method = item ? 'PATCH' : 'POST';
-            url = item ? `/api/ftth/${kind}s/${enc(item.id)}` : `/api/ftth/olts/${enc(ctx.oltId)}/${kind}s`;
+            url = item ? `/api/ftth/${kind}s/${enc(item.id)}` : `/api/ftth/olts/${enc(olt)}/${kind}s`;
         } else if (kind === 'customer') {
             const p = formPayload(values, CUSTOMER_FIELDS);
             body = item ? changedOnly(p, item) : p;
             method = item ? 'PATCH' : 'POST';
-            url = item ? `/api/ftth/customers/${enc(item.id)}` : `/api/ftth/olts/${enc(ctx.oltId)}/customers`;
+            url = item ? `/api/ftth/customers/${enc(item.id)}` : `/api/ftth/olts/${enc(olt)}/customers`;
         } else {
             const p = formPayload(values, ODP_FIELDS);
-            if (!ctx.data().assets.installed) delete p.odcId;
+            if (!ctx.data(olt).assets.installed) delete p.odcId;
             body = item ? changedOnly(p, { ...item, odcId: item.odcId ?? null }) : p;
             method = item ? 'PATCH' : 'POST';
             url = item ? `/api/topology/odps/${enc(item.id)}` : `/api/topology/areas/${enc(values.areaId)}/odps`;
@@ -635,7 +644,7 @@ export function createAssetPanel(ctx) {
         if (r.ok) {
             const saved = r.body[kind] ?? r.body.odp;
             const label = kind === 'customer' ? saved.customerCode : kind === 'odp' ? saved.name : saved.code;
-            toast({ title: `${kind === 'customer' ? 'Customer' : kind.toUpperCase()} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
+            toast({ title: `${kind === 'customer' ? 'Client' : kind.toUpperCase()} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
             ctx.map.cancelPick();
             ctx.map.clearCandidates();
             await ctx.onSaved({ kind, id: saved.id });
@@ -663,7 +672,7 @@ export function createAssetPanel(ctx) {
                 ? ['Refused while ODPs are linked to it. ODPs are never unlinked or deleted automatically.', 'Recorded in the activity log.']
                 : ['Frees the ODP port and the ONU binding of this customer.', 'The ONU, the ODP and Topology are not changed.', 'Recorded in the activity log (with the last ONU serial).'];
         const ok = await confirmDialog({
-            title: `Delete ${kind === 'customer' ? 'customer' : kind.toUpperCase()}?`,
+            title: `Delete ${kind === 'customer' ? 'client' : kind.toUpperCase()}?`,
             message: `<strong>${esc(label)}</strong>`,
             impacts: impacts.map(esc),
             confirmLabel: 'Delete',
@@ -674,7 +683,7 @@ export function createAssetPanel(ctx) {
         const r = await api('DELETE', `/api/ftth/${kind === 'customer' ? 'customers' : `${kind}s`}/${enc(item.id)}`);
         busy = false;
         if (r.ok) {
-            toast({ title: `${kind === 'customer' ? 'Customer' : kind.toUpperCase()} deleted`, message: label, tone: 'success' });
+            toast({ title: `${kind === 'customer' ? 'Client' : kind.toUpperCase()} deleted`, message: label, tone: 'success' });
             close();
             await ctx.onSaved({ kind, id: item.id, deleted: true });
             return;

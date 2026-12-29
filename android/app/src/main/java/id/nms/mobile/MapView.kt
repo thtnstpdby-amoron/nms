@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sinh
 import kotlin.math.tan
 
-class Basemap(val id: String, val label: String, val url: String, val attribution: String, val maxZoom: Int)
+class Basemap(val id: String, val label: String, val url: String, val attribution: String, val nativeZoom: Int)
 class Marker(val key: String, val lat: Double, val lng: Double, val icon: Int, val color: Int, val label: String, val small: Boolean = false)
 class MapLine(val fromLat: Double, val fromLng: Double, val toLat: Double, val toLng: Double, val color: Int)
 
@@ -49,7 +49,7 @@ object Mercator {
 @SuppressLint("ViewConstructor")
 class MapView(private val ui: Ui) : View(ui.c) {
     var basemap: Basemap? = null
-        set(value) { if (field?.id != value?.id) { field = value; failed.clear(); invalidate() } }
+        set(value) { if (field?.id != value?.id) { field = value; failed.clear(); missing.clear(); invalidate() } }
     var markers: List<Marker> = emptyList()
         set(value) { field = value; invalidate() }
     var lines: List<MapLine> = emptyList()
@@ -59,6 +59,10 @@ class MapView(private val ui: Ui) : View(ui.c) {
     var myPosition: Pair<Double, Double>? = null
         set(value) { field = value; invalidate() }
     var onTap: (Marker?) -> Unit = {}
+    /** Instead of `onTap`: any place on the map. */
+    var onPlace: ((Double, Double) -> Unit)? = null
+    /** Height at the bottom that something else covers. */
+    var covered = 0
 
     private var cx = Mercator.x(117.0)       // Indonesia, until the devices are known
     private var cy = Mercator.y(-2.5)
@@ -73,14 +77,16 @@ class MapView(private val ui: Ui) : View(ui.c) {
     private val memory = object : LruCache<String, Bitmap>(48 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
     private val loading = HashMap<String, Call>()
     private val failed = HashMap<String, Long>()
+    /** Places the server has no picture of: the coarser one is enlarged. */
+    private val missing = HashSet<String>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Ui.MEDIUM }
     private val drawn = ArrayList<Triple<Float, Float, List<Marker>>>()
 
     fun moveTo(lat: Double, lng: Double, zoom: Double = this.zoom) {
-        cx = Mercator.x(lng)
-        cy = Mercator.y(lat)
         this.zoom = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        cx = Mercator.x(lng)
+        cy = Mercator.y(lat) + covered / 2 / scale
         invalidate()
     }
 
@@ -89,10 +95,11 @@ class MapView(private val ui: Ui) : View(ui.c) {
         if (points.isEmpty()) return
         val xs = points.map { Mercator.x(it.second) }
         val ys = points.map { Mercator.y(it.first) }
-        val span = maxOf((xs.max() - xs.min()) / maxOf(width, 1) * 1.3, (ys.max() - ys.min()) / maxOf(height, 1) * 1.5)
+        val span = maxOf((xs.max() - xs.min()) / maxOf(width, 1) * 1.3, (ys.max() - ys.min()) / maxOf(height - covered, 1) * 1.5)
         cx = (xs.max() + xs.min()) / 2
         cy = (ys.max() + ys.min()) / 2
         zoom = if (span <= 0) 17.0 else (ln(1 / (span * tileSize)) / ln(2.0)).coerceIn(MIN_ZOOM, 17.0)
+        cy += covered / 2 / scale
         invalidate()
     }
 
@@ -147,6 +154,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
     }
 
     private fun tap(x: Float, y: Float) {
+        onPlace?.let { return it(Mercator.lat(cy + (y - height / 2) / scale), Mercator.lng(cx + (x - width / 2) / scale)) }
         val hit = drawn.minByOrNull { hypot(it.first - x, it.second - y) }?.takeIf { hypot(it.first - x, it.second - y) < 30 * density }
         when {
             hit == null -> onTap(null)
@@ -233,7 +241,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
     // ---- tiles
 
     private fun drawTiles(canvas: Canvas, map: Basemap) {
-        val z = zoom.roundToInt().coerceIn(0, map.maxZoom)
+        val z = zoom.roundToInt().coerceIn(0, map.nativeZoom)
         val n = 1 shl z
         val size = scale / n
         val fromX = floor((cx - width / 2 / scale) * n).toInt()
@@ -244,21 +252,22 @@ class MapView(private val ui: Ui) : View(ui.c) {
         for (ty in fromY..toY) for (tx in fromX..toX) {
             if (tx < 0 || tx >= n) continue
             val box = RectF(sx(tx.toDouble() / n), sy(ty.toDouble() / n), 0f, 0f).apply { right = left + size.toFloat() + 1; bottom = top + size.toFloat() + 1 }
-            val key = "${map.id}/$z/$tx/$ty"
-            wanted += key
-            val tile = memory.get(key)
-            if (tile != null) { canvas.drawBitmap(tile, null, box, paint); continue }
-            // Until the tile is there: the same place from a coarser tile.
-            for (up in 1..5) {
-                if (z - up < 0) break
-                val coarse = memory.get("${map.id}/${z - up}/${tx shr up}/${ty shr up}") ?: continue
+            fun key(up: Int) = "${map.id}/${z - up}/${tx shr up}/${ty shr up}"
+            var want = 0
+            while (want < minOf(z, 8) && key(want) in missing) want++
+            wanted += key(want)
+            if (memory.get(key(want)) == null) load(map, key(want), z - want, tx shr want, ty shr want)
+            val exact = memory.get(key(0))
+            if (exact != null) canvas.drawBitmap(exact, null, box, paint)
+            else for (up in 1..minOf(z, 8)) {
+                // Until the tile is there, or when there is none: the same place from a coarser tile.
+                val coarse = memory.get(key(up)) ?: continue
                 val part = coarse.width shr up
                 if (part < 1) break
                 val px = (tx and ((1 shl up) - 1)) * part; val py = (ty and ((1 shl up) - 1)) * part
                 canvas.drawBitmap(coarse, Rect(px, py, px + part, py + part), box, paint)
                 break
             }
-            load(map, key, z, tx, ty)
         }
         loading.entries.filter { it.key !in wanted }.forEach { it.value.cancel(); loading.remove(it.key) }
     }
@@ -272,6 +281,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)
             override fun onResponse(call: Call, response: Response) = done(response.use { r ->
+                if (r.code == 404) post { missing += key }
                 try { if (r.isSuccessful) r.body!!.bytes().let { BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) } else null } catch (_: IOException) { null }
             })
             private fun done(tile: Bitmap?) {
@@ -292,7 +302,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
 
     companion object {
         const val MIN_ZOOM = 3.0
-        const val MAX_ZOOM = 20.0
+        const val MAX_ZOOM = 22.0
         private val LIGHT = Colors(false)
         private var tiles: OkHttpClient? = null
         // Tiles come from public map servers: no session cookie, few connections, and a cache on the phone.

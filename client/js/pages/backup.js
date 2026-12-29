@@ -1,6 +1,6 @@
 import { store } from '../core/store.js';
 import { icon, pageHeader, emptyState, toast, confirmDialog } from '../utils/ui.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 
 function escapeHtml(value) {
     const element = document.createElement('div');
@@ -37,7 +37,7 @@ const KIND_LABEL = {
 };
 
 export function renderBackupPage({ appView }) {
-    if (!hasAdminPrivileges(store.currentUser)) {
+    if (!isSuperAdmin(store.currentUser)) {
         window.location.hash = '#/';
         return () => {};
     }

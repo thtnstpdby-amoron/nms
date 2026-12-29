@@ -1,10 +1,11 @@
 const { pool } = require('../db/pool.js');
+const { isSuperAdmin } = require('../utils/roles.js');
 
 const WS_OPEN = 1;
 
 // Who may see the activity log, over REST and live over the WebSocket.
 function canSeeActivityLog(session) {
-    return session?.role === 'admin' || session?.role === 'SA(HAL)';
+    return isSuperAdmin(session?.role);
 }
 
 // Pushes new activity rows to the open sessions that may see them.

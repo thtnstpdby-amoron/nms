@@ -6,7 +6,7 @@ import { openFormWindow } from '../components/windows.js';
 import { openPingWindow } from '../components/pingTool.js';
 import { showContextMenu } from '../components/contextMenu.js';
 import { createDataTable } from '../components/dataTable.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 
 export function renderIpAddressesPage({ appView, routerId }) {
     if (!routerId) {
@@ -14,7 +14,7 @@ export function renderIpAddressesPage({ appView, routerId }) {
         return;
     }
 
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
 
     appView.innerHTML = `
         <div class="page">

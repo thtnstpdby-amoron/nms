@@ -6,12 +6,14 @@ import org.json.JSONObject
 
 class RoutersScreen(app: MainActivity) : PageScreen(app, tr("Routers")) {
     override fun state() = live.routers
-    override fun actions() = if (admin) listOf(Action(R.drawable.ic_plus, tr("Add router")) { app.push(routerForm(app, null)) }) else emptyList()
+    override fun actions() = if (superAdmin) listOf(Action(R.drawable.ic_plus, tr("Add router")) { app.push(routerForm(app, null)) }) else emptyList()
 
     override fun build() {
         val routers = live.routers ?: return add(busy())
         if (routers.isEmpty()) return add(ui.empty(tr("No routers"), tr("No routers are assigned to your areas."), R.drawable.ic_router))
-        routers.forEach { r ->
+        val on = routers.filter { isUp(it.status) }
+        add(connectedSummary(on.size, routers.size, tr("Download") to Format.bits(on.sumOf { it.rx }), tr("Upload") to Format.bits(on.sumOf { it.tx })))
+        routers.sortedBy { isUp(it.status) }.forEach { r ->
             val color = colors.status(r.status)
             val top = ui.row(ui.badge(R.drawable.ic_router, color), ui.column(ui.text(r.name, 16f, bold = true), ui.text(listOfNotNull(r.ip, r.area).joinToString(" · "), 13f, colors.muted), gap = 2),
                 ui.pill(statusLabel(r.status), color), grow = setOf(1), gap = 12)
@@ -64,11 +66,11 @@ class RouterScreen(app: MainActivity, private val id: String, name: String) : Pa
                 app.confirm(if (up) tr("Disconnect %s?", r.name) else tr("Connect %s?", r.name), if (up) tr("Monitoring stops until it is connected again. The device itself is not changed.") else tr("The server connects to this device again."), if (up) tr("Disconnect") else tr("Connect")) {
                     app.command(if (up) "disconnect-router" else "connect-router", "id" to id)
                 }
-            }.takeIf { admin },
-            Item(tr("Edit"), R.drawable.ic_edit) { credentials(app, "router", id) { app.push(routerForm(app, it)) } }.takeIf { admin },
+            }.takeIf { superAdmin },
+            Item(tr("Edit"), R.drawable.ic_edit) { credentials(app, "router", id) { app.push(routerForm(app, it)) } }.takeIf { superAdmin },
             Item(tr("Delete"), R.drawable.ic_trash, danger = true) {
                 app.confirm(tr("Delete %s?", r.name), tr("It is removed from the NMS. The device itself is not changed."), tr("Delete"), danger = true) { app.command("delete-router", "id" to id, success = tr("Deleted")) { app.back() } }
-            }.takeIf { admin }))
+            }.takeIf { superAdmin }))
     })
 
     override fun build() {
@@ -159,7 +161,7 @@ abstract class RouterList(app: MainActivity, protected val id: String, title: St
 class PppoeScreen(app: MainActivity, id: String) : RouterList(app, id, tr("PPPoE accounts"), "pppoe-list", "get-pppoe", "get-ppp-profiles", "get-ppp-active") {
     private var filter = 0
     private val chips by lazy { FrameLayout(app) }
-    override fun actions() = if (admin) listOf(Action(R.drawable.ic_plus, tr("Add account")) { edit(null) }) else emptyList()
+    override fun actions() = if (superAdmin) listOf(Action(R.drawable.ic_plus, tr("Add account")) { edit(null) }) else emptyList()
 
     override fun header(): View = ui.column(super.header(), chips, gap = 10).also { drawChips() }
     private fun drawChips() {
@@ -189,7 +191,7 @@ class PppoeScreen(app: MainActivity, id: String) : RouterList(app, id, tr("PPPoE
             override fun build() {
                 add(values(tr("Status") to if (off) tr("Disabled") else if (s != null) tr("Online") else tr("Offline"), tr("Profile") to a.str("profile"), tr("Service") to a.str("service"),
                     tr("IP address") to (s?.str("address") ?: a.str("remote-address")), "MAC" to s?.str("caller-id"), tr("Online for") to s?.str("uptime"), tr("Comment") to a.str("comment")))
-                if (!admin) return
+                if (!superAdmin) return
                 val rid = this@PppoeScreen.id
                 val pid = a.optString(".id")
                 fun act(action: String, title: String, message: String, label: String, danger: Boolean) = app.confirm(title, message, label, danger) { app.command(action, "routerId" to rid, "id" to pid) { app.back() } }
@@ -226,12 +228,12 @@ class PppoeScreen(app: MainActivity, id: String) : RouterList(app, id, tr("PPPoE
 }
 
 class IpScreen(app: MainActivity, id: String) : RouterList(app, id, tr("IP addresses"), "ip-list", "get-ip") {
-    override fun actions() = if (admin) listOf(Action(R.drawable.ic_plus, tr("Add address")) { edit(null) }) else emptyList()
+    override fun actions() = if (superAdmin) listOf(Action(R.drawable.ic_plus, tr("Add address")) { edit(null) }) else emptyList()
 
     override fun rows() = items.orEmpty().filter { match(it.str("address"), it.str("interface"), it.str("comment")) }.map { a ->
         val off = a.optString("disabled") == "true"
         Row(a.optString("address"), listOfNotNull(a.str("interface"), a.str("comment")).joinToString(" · "), if (off) tr("Disabled") else "", if (off) colors.muted else null, icon = R.drawable.ic_globe, pill = true,
-            onClick = if (admin) ({ edit(a) }) else null)
+            onClick = if (superAdmin) ({ edit(a) }) else null)
     }
 
     private fun edit(a: JSONObject?) {

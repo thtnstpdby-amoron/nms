@@ -1,7 +1,7 @@
 import { store } from '../core/store.js';
 import { confirmDialog, toast, esc } from '../utils/ui.js';
 import { formatBytes, getStatusColor } from '../utils/formatters.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { fetchDeviceForm } from '../utils/deviceCredentials.js';
 import { showContextMenu } from './contextMenu.js';
 import { openFormWindow } from './windows.js';
@@ -62,7 +62,7 @@ export function renderRouters() {
     const routerListEl = document.getElementById('router-list');
     if (!routerListEl) return;
 
-    const canEdit = hasAdminPrivileges(store.currentUser);
+    const canEdit = isSuperAdmin(store.currentUser);
 
     const rawRouters = store.routers || [];
     const pinnedPrefs = JSON.parse(localStorage.getItem('pinnedRouters') || '[]');
@@ -597,7 +597,7 @@ export function renderInterfaceCards(containerEl, interfaces, routerId) {
                 }, index * 150);
             }
 
-            if (hasAdminPrivileges(store.currentUser)) {
+            if (isSuperAdmin(store.currentUser)) {
                 card.addEventListener('contextmenu', (e) => {
                     showContextMenu(e, [
                     {

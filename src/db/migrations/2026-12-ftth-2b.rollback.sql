@@ -15,6 +15,8 @@ DROP TRIGGER  IF EXISTS trg_odps_odc_same_olt ON odps;
 DROP INDEX    IF EXISTS idx_odps_odc_id;
 ALTER TABLE odps DROP COLUMN IF EXISTS odc_id;
 
+-- Jobs keep the name of their client (jobs.customer_name).
+ALTER TABLE IF EXISTS jobs DROP COLUMN IF EXISTS customer_id;
 DROP TABLE    IF EXISTS ftth_customers;
 DROP TABLE    IF EXISTS ftth_odcs;
 DROP TABLE    IF EXISTS ftth_otbs;

@@ -26,7 +26,7 @@ data class Onu(val index: String, val name: String, val status: String, val rxDb
 
 data class Alert(
     val id: Long, val category: String, val deviceType: String?, val deviceId: String?, val device: String?,
-    val message: String, val at: String?, val read: Boolean, val resolved: Boolean
+    val message: String, val at: String?, val read: Boolean, val resolved: Boolean, val customerId: Long? = null
 )
 
 fun isUp(status: String) = status == "connected" || status == "degraded"
@@ -42,6 +42,7 @@ fun statusLabel(status: String): String = when (status) {
 fun categoryLabel(category: String): String = when (category) {
     "PPPOE_DISCONNECT" -> tr("PPPoE disconnect")
     "ONU_OFFLINE" -> tr("ONU offline")
+    "ONU_WEAK_SIGNAL" -> tr("Weak signal")
     "ROUTER_DISCONNECT" -> tr("Router disconnected")
     "OLT_DISCONNECT" -> tr("OLT disconnected")
     else -> category
@@ -83,5 +84,5 @@ fun parseOnu(o: JSONObject): Onu {
 
 fun parseAlert(o: JSONObject) = Alert(
     o.optLong("id"), o.optString("category"), o.str("device_type"), o.str("device_id"), o.str("device_name"),
-    o.str("message") ?: "", o.str("occurred_at") ?: o.str("created_at"), o.optBoolean("read"), o.str("resolved_at") != null
+    o.str("message") ?: "", o.str("occurred_at") ?: o.str("created_at"), o.optBoolean("read"), o.str("resolved_at") != null, o.num("customer_id")?.toLong()
 )

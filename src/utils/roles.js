@@ -1,27 +1,54 @@
 // Which role may do what. The one place for rules that several modules share.
+//
+//   SA(HAL)          everything; there can be several
+//   admin            clients, service plans, payments, the map. No OLTs, no routers
+//   lead-technician  OLTs, map, topology, clients, alerts; asks for jobs
+//   technician       clients (without network data), map, own jobs
+//   viewer           looks at OLTs, routers and the map
 'use strict';
 
-const NO_ROUTER_ROLES = ['technician', 'lead-technician', 'billing'];
+const SUPER_ADMIN = 'SA(HAL)';
+const LEAD = 'lead-technician';
+const TECHNICIAN = 'technician';
 
-const isAdmin = (role) => role === 'admin' || role === 'SA(HAL)';
+const isSuperAdmin = (role) => role === SUPER_ADMIN;
 
-/** Routers and router alerts. */
-const hasRouterAccess = (role) => !NO_ROUTER_ROLES.includes(role);
+/** OLT pages, PON ports and ONUs. */
+const hasOltAccess = (role) => [SUPER_ADMIN, LEAD, 'viewer'].includes(role);
+/** Router pages and router data. */
+const hasRouterAccess = (role) => [SUPER_ADMIN, 'viewer'].includes(role);
 
-/** Service plans: prices are not shown to viewers. */
-const canSeePlans = (role) => isAdmin(role) || ['billing', 'technician', 'lead-technician'].includes(role);
-const canManagePlans = (role) => isAdmin(role) || role === 'billing';
+/** Alerts of routers, OLTs and client devices. */
+const ALERT_ROLES = [SUPER_ADMIN, LEAD];
+const canSeeAlerts = (role) => ALERT_ROLES.includes(role);
 
-/** Jobs (beta): who works with them, who hands them out, and to whom. */
-const canSeeJobs = (role) => isAdmin(role) || role === 'lead-technician' || role === 'technician';
-const canAssignJobs = (role) => isAdmin(role) || role === 'lead-technician';
-const assignableJobRoles = (role) => isAdmin(role) ? ['technician', 'lead-technician'] : role === 'lead-technician' ? ['technician'] : [];
+/** OTB, ODC, ODP and the areas of the network. */
+const canEditNetwork = (role) => [SUPER_ADMIN, LEAD].includes(role);
 
-/** SA(HAL) sees every OLT, everyone else those of their areas. */
-function canAccessOlt(session, olt) {
+const canSeeCustomers = (role) => [SUPER_ADMIN, 'admin', LEAD, TECHNICIAN].includes(role);
+const canEditCustomers = (role) => [SUPER_ADMIN, 'admin', LEAD].includes(role);
+/** Plan, due date and payment of a client, and the plans themselves. */
+const canManageBilling = (role) => [SUPER_ADMIN, 'admin'].includes(role);
+const canSeePlans = canSeeCustomers;
+
+/** Jobs: SA(HAL) gives them, a lead technician asks for them, both kinds of technician do them. */
+const canSeeJobs = (role) => [SUPER_ADMIN, LEAD, TECHNICIAN].includes(role);
+const canAssignJobs = isSuperAdmin;
+const canRequestJobs = (role) => role === LEAD;
+const JOB_WORKERS = [TECHNICIAN, LEAD];
+
+/** SA(HAL) works in every area, everyone else in those given to them. */
+function inScope(session, olt) {
     if (!session || !olt) return false;
-    if (session.role === 'SA(HAL)') return true;
+    if (isSuperAdmin(session.role)) return true;
     return !!olt.area && Array.isArray(session.areas) && session.areas.includes(olt.area);
 }
 
-module.exports = { NO_ROUTER_ROLES, isAdmin, hasRouterAccess, canSeePlans, canManagePlans, canSeeJobs, canAssignJobs, assignableJobRoles, canAccessOlt };
+/** The OLT itself: the role and the area. */
+const canAccessOlt = (session, olt) => !!session && hasOltAccess(session.role) && inScope(session, olt);
+
+module.exports = {
+    SUPER_ADMIN, isSuperAdmin, hasOltAccess, hasRouterAccess, ALERT_ROLES, canSeeAlerts, canEditNetwork,
+    canSeeCustomers, canEditCustomers, canManageBilling, canSeePlans,
+    canSeeJobs, canAssignJobs, canRequestJobs, JOB_WORKERS, inScope, canAccessOlt
+};

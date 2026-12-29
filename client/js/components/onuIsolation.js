@@ -19,7 +19,7 @@
 //   unknown   no linked account, router not loaded/connected, or no access
 
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { icon, esc, toast, openDialog, onuStatusBadge } from '../utils/ui.js';
 import { onuIdentity } from './onuActions.js';
 
@@ -54,11 +54,11 @@ export function isolationState(oltId, onu) {
     const k = keyOf(oltId, onu.index);
     if (pending.has(k)) return { state: 'pending', why: pending.get(k) === 'isolate' ? 'Isolating…' : 'Re-activating…' };
 
-    const admin = hasAdminPrivileges(store.currentUser);
+    const admin = isSuperAdmin(store.currentUser);
     if (!onu.pppoeRouterId || !onu.pppoeUsername) {
         return { state: 'unknown', noLink: true, why: 'No PPPoE account is linked to this ONU, so it cannot be isolated here.' };
     }
-    if (!admin) return { state: 'unknown', why: 'Isolation status is read from the router, which only administrators can access.' };
+    if (!admin) return { state: 'unknown', why: 'Isolation status is read from the router, which only SA(HAL) can use.' };
 
     const router = routerOf(onu.pppoeRouterId);
     const list = store.pppoeList?.[onu.pppoeRouterId];
@@ -76,7 +76,7 @@ export function isolationState(oltId, onu) {
 // these ONUs are loaded (router reads, once per router per minute).
 const requested = new Map();
 export function ensureIsolationData(onus) {
-    if (!hasAdminPrivileges(store.currentUser)) return;
+    if (!isSuperAdmin(store.currentUser)) return;
     const ids = new Set((onus || []).map(o => o.pppoeRouterId).filter(Boolean));
     const now = Date.now();
     for (const id of ids) {
@@ -91,7 +91,7 @@ export function ensureIsolationData(onus) {
 // The Lock / Unlock button for a row (or the detail page).
 export function lockButtonHtml(oltId, onu, { cls = 'icon-btn row-lock' } = {}) {
     const s = isolationState(oltId, onu);
-    const admin = hasAdminPrivileges(store.currentUser);
+    const admin = isSuperAdmin(store.currentUser);
     const isIso = s.state === 'isolated' || (s.state === 'failed' && s.isolated);
     const iconName = s.state === 'pending' ? 'refresh' : isIso ? 'unlock' : 'lock';
     const canAct = admin && (s.state === 'active' || s.state === 'isolated' || (s.state === 'failed' && s.account));
@@ -124,7 +124,7 @@ function identityRows(id, onu, s) {
 function preflight(onu, s, op) {
     const errors = [];
     const warnings = [];
-    if (!hasAdminPrivileges(store.currentUser)) errors.push('Only administrators can isolate or re-activate an ONU.');
+    if (!isSuperAdmin(store.currentUser)) errors.push('Only SA(HAL) can isolate or re-activate an ONU.');
     if (store.ws?.readyState !== 1) errors.push('Not connected to the server.');
     if (s.router?.status !== 'connected') errors.push(`Router ${s.router?.name ?? onu.pppoeRouterId} is not connected.`);
     if (!s.account) errors.push('The linked PPPoE account was not found on the router.');
@@ -298,7 +298,7 @@ export async function activateOnu(oltId, onuIndex) {
 export function toggleIsolation(oltId, onuIndex) {
     const onu = onuIdentity(oltId, onuIndex).onu;
     const s = isolationState(oltId, onu);
-    if (!hasAdminPrivileges(store.currentUser)) return;
+    if (!isSuperAdmin(store.currentUser)) return;
     if (s.state === 'active' || (s.state === 'failed' && s.account && !s.isolated)) return isolateOnu(oltId, onuIndex);
     if (s.state === 'isolated' || (s.state === 'failed' && s.isolated)) return activateOnu(oltId, onuIndex);
     if (s.state === 'unknown') toast({ title: 'Isolation not available', message: s.why, tone: 'warning' });

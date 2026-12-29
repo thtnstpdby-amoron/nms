@@ -73,12 +73,16 @@ class MainActivity : Activity(), LiveListener {
         if (intent?.getBooleanExtra(AlertService.OPEN_JOBS, false) == true) {
             intent.removeExtra(AlertService.OPEN_JOBS)
             select(Tab.HOME)
-            return push(WorkJobsScreen(this))
+            return openJobs()
         }
         if (intent?.getBooleanExtra(AlertService.OPEN_ALERTS, false) != true) return
         intent.removeExtra(AlertService.OPEN_ALERTS)
-        select(Tab.ALERTS)
+        select(Tab.HOME)
+        if (Roles.canSeeAlerts(session!!.role)) push(AlertsScreen(this))
     }
+
+    /** The jobs page: a tab for technicians, else a page of its own. */
+    fun openJobs() = if (Tab.JOBS in tabViews) select(Tab.JOBS) else push(WorkJobsScreen(this))
 
     override fun onStart() {
         super.onStart()
@@ -87,12 +91,14 @@ class MainActivity : Activity(), LiveListener {
         live?.start()
         checkSession()
         AlertService.sync(this)
+        top?.resumed()
         tick()
     }
 
     override fun onStop() {
         started = false
         visible = false
+        top?.paused()
         live?.stop()
         main.removeCallbacks(ticker)
         super.onStop()
@@ -156,7 +162,7 @@ class MainActivity : Activity(), LiveListener {
     override fun onNewAlert(alert: Alert) = toast(categoryLabel(alert.category) + ": " + alert.message)
     override fun onJob(job: JSONObject) {
         toast(job.optString("message") + ": " + job.optString("title"))
-        top?.takeIf { it is WorkJobsScreen || it is JobScreen || it is HomeScreen }?.refresh()
+        top?.takeIf { it is WorkJobsScreen || (it is JobScreen && it.id == job.optLong("id")) || it is HomeScreen }?.refresh()
     }
 
     // ---- sign-in page
@@ -212,7 +218,9 @@ class MainActivity : Activity(), LiveListener {
         Tab.OLTS -> R.drawable.ic_olt to "OLT"
         Tab.MAP -> R.drawable.ic_map_pin to tr("Map")
         Tab.ROUTERS -> R.drawable.ic_router to tr("Routers")
-        Tab.ALERTS -> R.drawable.ic_bell to tr("Alerts")
+        Tab.CLIENTS -> R.drawable.ic_users to tr("Clients")
+        Tab.JOBS -> R.drawable.ic_list to tr("Jobs")
+        Tab.PLANS -> R.drawable.ic_tag to tr("Plans")
         Tab.MORE -> R.drawable.ic_dashboard to tr("More")
     }
 
@@ -224,11 +232,8 @@ class MainActivity : Activity(), LiveListener {
         tabViews.clear()
         for (t in Roles.tabs(session!!.role)) {
             val (icon, label) = tabLook(t)
-            val v = FrameLayout(this).apply {
-                addView(ui.column(ui.icon(icon, size = 32).apply { setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5)) },
-                    ui.text(label, 11f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }), FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                addView(ui.text("", 10f, android.graphics.Color.WHITE, bold = true).apply { background = ui.round(ui.colors.danger, 10); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1)); visibility = View.GONE },
-                    FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL).apply { leftMargin = ui.dp(14) })
+            val v = ui.column(ui.icon(icon, size = 32).apply { setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5)) },
+                    ui.text(label, 11f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }).apply {
                 contentDescription = label
                 background = ui.ripple(null, 14)
                 setOnClickListener { select(t) }
@@ -253,9 +258,11 @@ class MainActivity : Activity(), LiveListener {
         push(when (t) {
             Tab.HOME -> HomeScreen(this)
             Tab.OLTS -> OltsScreen(this)
-            Tab.MAP -> mapTab(this)
             Tab.ROUTERS -> RoutersScreen(this)
-            Tab.ALERTS -> AlertsScreen(this)
+            Tab.CLIENTS -> ClientsScreen(this)
+            Tab.JOBS -> WorkJobsScreen(this)
+            Tab.PLANS -> PlansScreen(this)
+            Tab.MAP -> MapScreen(this, null)
             Tab.MORE -> MoreScreen(this)
         })
     }
@@ -284,6 +291,8 @@ class MainActivity : Activity(), LiveListener {
         show(stack.last())
     }
 
+    fun open(t: Tab, page: () -> Screen) = if (t in tabViews) select(t) else push(page())
+
     val top: Screen? get() = stack.lastOrNull()
 
     private fun show(screen: Screen) {
@@ -308,6 +317,7 @@ class MainActivity : Activity(), LiveListener {
         if (nested) views += ui.iconButton(R.drawable.ic_arrow_left, tr("Back")) { back() }
         views += titles
         screen.actions().forEach { a -> views += ui.iconButton(a.icon, a.label, onClick = a.onClick) }
+        if (!nested && Roles.canSeeAlerts(session!!.role)) views += bell()
         bar.removeAllViews()
         bar.addView(ui.row(*views.toTypedArray(), grow = setOf(if (nested) 1 else 0)).apply {
             minimumHeight = ui.dp(60)
@@ -315,15 +325,31 @@ class MainActivity : Activity(), LiveListener {
         })
     }
 
-    private fun updateTabs() {
+    private var bellCount: TextView? = null
+    /** The way to the alerts, with the number of new ones. */
+    private fun bell(): View {
+        val count = ui.text("", 10f, android.graphics.Color.WHITE, bold = true).apply { background = ui.round(ui.colors.danger, 10); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1)) }
+        bellCount = count
+        showUnread()
+        return FrameLayout(this).apply {
+            addView(ui.iconButton(R.drawable.ic_bell, tr("Alerts")) { push(AlertsScreen(this@MainActivity)) }, FrameLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+            addView(count, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = ui.dp(3) })
+        }
+    }
+
+    private fun showUnread() = bellCount?.let {
         val unread = live?.unread ?: 0
+        it.text = if (unread > 99) "99+" else "$unread"
+        it.visibility = if (unread > 0) View.VISIBLE else View.GONE
+    }
+
+    private fun updateTabs() {
+        showUnread()
         tabViews.forEach { (t, v) ->
-            v as FrameLayout
             val color = if (t == tab) ui.colors.primary else ui.colors.muted
-            val inner = v.getChildAt(0) as LinearLayout
+            val inner = v as LinearLayout
             (inner.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (inner.getChildAt(1) as TextView).setTextColor(color)
-            if (t == Tab.ALERTS) (v.getChildAt(1) as TextView).apply { text = if (unread > 99) "99+" else "$unread"; visibility = if (unread > 0) View.VISIBLE else View.GONE }
         }
     }
 
@@ -401,10 +427,22 @@ class MainActivity : Activity(), LiveListener {
     }
 
     @Suppress("DEPRECATION")
-    fun pickFile(onPick: (Uri) -> Unit) {
+    fun pickFile(type: String = "*/*", onPick: (Uri) -> Unit) {
         onFile = onPick
-        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), FILE) } catch (_: Exception) { toast(tr("No app on this phone can open this.")) }
+        try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), FILE) } catch (_: Exception) { toast(tr("No app on this phone can open this.")) }
     }
+
+    /** Opens the camera; it writes the picture of this job (see PhotoProvider). */
+    @Suppress("DEPRECATION")
+    fun takePhoto(job: Long, onTaken: () -> Unit) {
+        val uri = PhotoProvider.uri(this, job)
+        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        intent.clipData = android.content.ClipData.newRawUri("", uri)
+        onPhoto = onTaken
+        try { startActivityForResult(intent, PHOTO) } catch (_: Exception) { toast(tr("No app on this phone can open this.")) }
+    }
+    private var onPhoto: (() -> Unit)? = null
 
     /** Asks where to save, then downloads into that file. */
     @Suppress("DEPRECATION")
@@ -419,6 +457,7 @@ class MainActivity : Activity(), LiveListener {
 
     @Deprecated("Plain Activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PHOTO) { val taken = onPhoto; onPhoto = null; taken?.invoke(); return }
         val block = onFile
         onFile = null
         if (requestCode == FILE && resultCode == RESULT_OK) data?.data?.let { block?.invoke(it) }
@@ -448,6 +487,7 @@ class MainActivity : Activity(), LiveListener {
     companion object {
         private const val FILE = 1
         private const val PERMISSION = 2
+        private const val PHOTO = 3
         private var reopenSettings = false
         /** The app is on the screen: it shows new alerts itself. */
         @Volatile var visible = false; private set

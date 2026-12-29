@@ -16,7 +16,7 @@
 // inferring "UP" from ONU counts would be a guess.
 
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { oltSsh } from '../utils/oltSsh.js';
 import { oltTabsHtml } from '../core/shell.js';
 import {
@@ -73,8 +73,8 @@ function progressBar(s) {
 }
 
 export function renderPonGridPage({ appView, routerId: oltId, params }) {
-    if (!oltId || !hasAdminPrivileges(store.currentUser)) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'PON Monitoring' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'PON monitoring requires administrator privileges.' })}</div></div>`;
+    if (!oltId || !isSuperAdmin(store.currentUser)) {
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'PON Monitoring' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'PON monitoring is only for SA(HAL).' })}</div></div>`;
         return () => {};
     }
 

@@ -10,16 +10,8 @@ const deviceStore = require('../../devices/deviceStore.js');
 const router = express.Router();
 
 function requireAreaManager(req, res, next) {
-    const role = req.session?.role;
-    if (role === 'admin' || authService.isSuperAdmin(role)) return next();
+    if (authService.isSuperAdmin(req.session?.role)) return next();
     res.status(403).json({ error: 'You do not have permission to manage areas.' });
-}
-
-// Whether a plain admin actor is allowed to touch the given area name.
-// SA(HAL) bypasses this and can touch any area.
-function inScope(req, name) {
-    if (authService.isSuperAdmin(req.session.role)) return true;
-    return Array.isArray(req.session.areas) && req.session.areas.includes(name);
 }
 
 router.get('/', requireApiAuth, async (req, res) => {
@@ -36,19 +28,15 @@ router.get('/', requireApiAuth, async (req, res) => {
 });
 
 // Full management listing: each area plus how many OLTs, routers, and
-// users currently reference it. SA(HAL) sees every area; a plain admin
-// only sees the areas already within their own scope.
+// users currently reference it.
 router.get('/manage', requireApiAuth, requireAreaManager, async (req, res) => {
     try {
         const all = await areaService.getAreas();
-        const scoped = authService.isSuperAdmin(req.session.role)
-            ? all
-            : all.filter(a => inScope(req, a.name));
 
         const olts = oltStore.getOlts();
         const routers = deviceStore.getRouters();
 
-        const areas = await Promise.all(scoped.map(async (a) => ({
+        const areas = await Promise.all(all.map(async (a) => ({
             id: a.id,
             name: a.name,
             oltCount: olts.filter(o => o.area === a.name).length,
@@ -70,15 +58,6 @@ router.post('/manage', requireApiAuth, requireAreaManager, async (req, res) => {
 
         const area = await areaService.ensureArea(name);
 
-        // A plain admin creating a brand-new area wouldn't otherwise have
-        // any way to reach it afterwards -- their scope is exactly the
-        // set of areas they're assigned -- so fold it into their own
-        // coverage right away, in both the DB and their live session.
-        if (!authService.isSuperAdmin(req.session.role)) {
-            await areaService.addAreaForUser(req.session.id, area.name);
-            authService.addAreaToSession(req.session.id, area.name);
-        }
-
         res.status(201).json({ area });
     } catch (err) {
         console.error(err);
@@ -94,9 +73,6 @@ router.patch('/manage/:id', requireApiAuth, requireAreaManager, async (req, res)
 
         const existing = await areaService.getAreaById(id);
         if (!existing) return res.status(404).json({ error: 'Area not found.' });
-        if (!inScope(req, existing.name)) {
-            return res.status(403).json({ error: 'You do not have permission to manage this area.' });
-        }
 
         let renamed;
         try {
@@ -125,9 +101,6 @@ router.delete('/manage/:id', requireApiAuth, requireAreaManager, async (req, res
         const id = Number(req.params.id);
         const existing = await areaService.getAreaById(id);
         if (!existing) return res.status(404).json({ error: 'Area not found.' });
-        if (!inScope(req, existing.name)) {
-            return res.status(403).json({ error: 'You do not have permission to manage this area.' });
-        }
 
         await areaService.deleteAreaRecord(id);
 

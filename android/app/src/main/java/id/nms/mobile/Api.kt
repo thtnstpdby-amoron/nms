@@ -89,6 +89,9 @@ object Api {
         JSONObject()
     }
 
+    /** A picture of a job. */
+    fun bytes(s: Session, path: String): ByteArray = java.io.ByteArrayOutputStream().also { download(s, path, it) }.toByteArray()
+
     fun upload(s: Session, path: String, type: String, from: () -> InputStream): JSONObject {
         val body = object : RequestBody() {
             override fun contentType() = type.toMediaType()

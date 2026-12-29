@@ -1,4 +1,4 @@
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 
 
 import { store } from '../core/store.js';
@@ -117,7 +117,7 @@ function renderDetailContent(log) {
 
 export function renderActivityLogPage({ appView }) {
     // The server refuses it for other roles as well.
-    if (!hasAdminPrivileges(store.currentUser)) {
+    if (!isSuperAdmin(store.currentUser)) {
         window.location.hash = '#/';
         return () => {};
     }

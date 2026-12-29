@@ -4,7 +4,7 @@ import { store } from '../core/store.js';
 import { icon, pageHeader } from '../utils/ui.js';
 import { confirmDialog, esc } from '../utils/ui.js';
 import { openFormWindow } from '../components/windows.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 
 function escapeHtml(value) {
     const element = document.createElement('div');
@@ -26,7 +26,7 @@ async function request(url, options = {}) {
 export function renderAreasPage({ appView }) {
     const actor = store.currentUser;
 
-    if (!hasAdminPrivileges(actor)) {
+    if (!isSuperAdmin(actor)) {
         window.location.hash = '#/';
         return;
     }

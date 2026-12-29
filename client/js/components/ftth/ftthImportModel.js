@@ -7,7 +7,7 @@ export const IMPORT_KINDS = [
     { kind: 'otb', one: 'OTB', many: 'OTBs', required: ['code', 'name'], hint: 'No other records needed.' },
     { kind: 'odc', one: 'ODC', many: 'ODCs', required: ['code', 'name'], hint: 'OTBs named in otb_code must exist.' },
     { kind: 'odp', one: 'ODP', many: 'ODPs', required: ['area', 'name'], hint: 'Areas (Topology page) and ODCs named in odc_code must exist.' },
-    { kind: 'customer', one: 'customer', many: 'customers', required: ['customer_code', 'name'], hint: 'ODPs (odp_area + odp_name) and ONUs (onu_index) must exist.' },
+    { kind: 'customer', one: 'client', many: 'clients', required: ['customer_code', 'name'], hint: 'ODPs (odp_area + odp_name) and ONUs (onu_index) must exist.' },
 ];
 
 export const MAX_BYTES = 2 * 1024 * 1024;

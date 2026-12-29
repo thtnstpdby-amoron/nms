@@ -9,16 +9,10 @@ const { logActivity } = require('../../services/activityLogger.js');
 
 const router = express.Router();
 const { ROLES, isSuperAdmin } = authService;
-// The roles an administrator can give and manage.
-const STAFF_ROLES = [ROLES.VIEWER, ROLES.TECHNICIAN, ROLES.LEAD_TECHNICIAN, ROLES.BILLING];
+const ALL_ROLES = Object.values(ROLES);
 
 function secondsUntil(ms) {
     return Math.ceil(ms / 1000);
-}
-
-function requireAdminOrAbove(req, res, next) {
-    if (req.session?.role === ROLES.ADMIN || isSuperAdmin(req.session?.role)) return next();
-    return res.status(403).json({ error: 'Administrator permission is required.' });
 }
 
 function requireSuperAdmin(req, res, next) {
@@ -26,23 +20,12 @@ function requireSuperAdmin(req, res, next) {
     return res.status(403).json({ error: 'SA(HAL) permission is required.' });
 }
 
-function validateUserInput({ username, password, role }, { passwordRequired = false, allowedRoles } = {}) {
+function validateUserInput({ username, password, role }, { passwordRequired = false } = {}) {
     if (!username || !String(username).trim()) return 'Username is required.';
     if (passwordRequired && (!password || String(password).length < 6)) return 'Password must be at least 6 characters.';
     if (password && String(password).length < 6) return 'Password must be at least 6 characters.';
-    if (!allowedRoles.includes(role)) return `Role must be one of: ${allowedRoles.join(', ')}.`;
+    if (!ALL_ROLES.includes(role)) return `Role must be one of: ${ALL_ROLES.join(', ')}.`;
     return null;
-}
-
-function assignableRoles(actor) {
-    return isSuperAdmin(actor.role)
-        ? [...STAFF_ROLES, ROLES.ADMIN]
-        : STAFF_ROLES;
-}
-
-function adminCanManageTarget(actor, target) {
-    if (!STAFF_ROLES.includes(target.role)) return false;
-    return areaService.areasOverlap(actor.areas, target.areas);
 }
 
 router.post('/login', async (req, res) => {
@@ -172,14 +155,9 @@ router.get('/session', (req, res) => {
     }
 });
 
-router.get('/users', requireApiAuth, requireAdminOrAbove, async (req, res) => {
+router.get('/users', requireApiAuth, requireSuperAdmin, async (req, res) => {
     try {
-        const all = await authService.listUsers();
-        const actor = req.session;
-
-        const users = isSuperAdmin(actor.role)
-            ? all
-            : all.filter(u => adminCanManageTarget(actor, u));
+        const users = await authService.listUsers();
 
         res.json({ users });
     } catch (err) {
@@ -188,20 +166,15 @@ router.get('/users', requireApiAuth, requireAdminOrAbove, async (req, res) => {
     }
 });
 
-router.post('/users', requireApiAuth, requireAdminOrAbove, async (req, res) => {
+router.post('/users', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const { username, password, role = ROLES.VIEWER, areas = [] } = req.body || {};
     const actor = req.session;
-    const allowedRoles = assignableRoles(actor);
 
-    const validationError = validateUserInput({ username, password, role }, { passwordRequired: true, allowedRoles });
+    const validationError = validateUserInput({ username, password, role }, { passwordRequired: true });
     if (validationError) return res.status(400).json({ error: validationError });
 
-    const scopedAreas = isSuperAdmin(actor.role)
-        ? areas
-        : (areas || []).filter(a => (actor.areas || []).includes(a));
-
     try {
-        const user = await authService.createUser(String(username).trim(), password, role, { areas: scopedAreas });
+        const user = await authService.createUser(String(username).trim(), password, role, { areas });
         logger.info('AUTH', `User "${user.username}" created by "${actor.username}"`);
         await logActivity({
             category: 'USER',
@@ -226,7 +199,6 @@ router.post('/users', requireApiAuth, requireAdminOrAbove, async (req, res) => {
         res.status(201).json({ user });
     } catch (err) {
         if (err.code === '23505') return res.status(409).json({ error: 'That username is already in use.' });
-        if (err.code === 'SUPER_ADMIN_EXISTS') return res.status(400).json({ error: err.message });
         logger.error('AUTH', 'Failed to create user:', err.message);
         res.status(500).json({ error: 'Could not create user.' });
     }
@@ -251,7 +223,7 @@ router.patch('/users/me', requireApiAuth, async (req, res) => {
     }
 
     try {
-        const user = await authService.updateUser(actor.id, patch, { actorAreas: null });
+        const user = await authService.updateUser(actor.id, patch);
         if (!user) return res.status(404).json({ error: 'User not found.' });
         if (patch.password) await authService.endAppSessions(actor.id, { exceptToken: req.sessionToken });
 
@@ -284,20 +256,15 @@ router.patch('/users/me', requireApiAuth, async (req, res) => {
     }
 });
 
-router.patch('/users/:id', requireApiAuth, requireAdminOrAbove, async (req, res) => {
+router.patch('/users/:id', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid user id.' });
 
     const actor = req.session;
-    const actorIsSuperAdmin = isSuperAdmin(actor.role);
     const isSelf = actor.id === id;
 
     const target = await authService.getUserById(id);
     if (!target) return res.status(404).json({ error: 'User not found.' });
-
-    if (!actorIsSuperAdmin && !isSelf && !adminCanManageTarget(actor, target)) {
-        return res.status(404).json({ error: 'User not found.' });
-    }
 
     const body = req.body || {};
     const patch = {};
@@ -315,14 +282,12 @@ router.patch('/users/:id', requireApiAuth, requireAdminOrAbove, async (req, res)
     if (patch.password !== undefined && String(patch.password).length < 6) {
         return res.status(400).json({ error: 'Password must be at least 6 characters.' });
     }
-    if (patch.role !== undefined && !assignableRoles(actor).includes(patch.role)) {
-        return res.status(400).json({ error: `Role must be one of: ${assignableRoles(actor).join(', ')}.` });
+    if (patch.role !== undefined && !ALL_ROLES.includes(patch.role)) {
+        return res.status(400).json({ error: `Role must be one of: ${ALL_ROLES.join(', ')}.` });
     }
 
-    const actorAreas = actorIsSuperAdmin ? null : (actor.areas || []);
-
     try {
-        const user = await authService.updateUser(id, patch, { actorAreas });
+        const user = await authService.updateUser(id, patch);
         if (!user) return res.status(404).json({ error: 'User not found.' });
         if (patch.password) await authService.endAppSessions(id, { exceptToken: isSelf ? req.sessionToken : null });
         logger.info('AUTH', `User "${user.username}" updated by "${actor.username}"`);
@@ -349,27 +314,21 @@ router.patch('/users/:id', requireApiAuth, requireAdminOrAbove, async (req, res)
         res.json({ user });
     } catch (err) {
         if (err.code === '23505') return res.status(409).json({ error: 'That username is already in use.' });
-        if (err.code === 'LAST_ADMIN') return res.status(400).json({ error: err.message });
-        if (err.code === 'SUPER_ADMIN_IMMUTABLE' || err.code === 'SUPER_ADMIN_SINGLETON') return res.status(400).json({ error: err.message });
+        if (err.code === 'LAST_SUPER_ADMIN') return res.status(400).json({ error: err.message });
         logger.error('AUTH', 'Failed to update user:', err.message);
         res.status(500).json({ error: 'Could not update user.' });
     }
 });
 
-router.delete('/users/:id', requireApiAuth, requireAdminOrAbove, async (req, res) => {
+router.delete('/users/:id', requireApiAuth, requireSuperAdmin, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid user id.' });
     if (id === req.session.id) return res.status(400).json({ error: 'You cannot delete your own account.' });
 
     const actor = req.session;
-    const actorIsSuperAdmin = isSuperAdmin(actor.role);
 
     const target = await authService.getUserById(id);
     if (!target) return res.status(404).json({ error: 'User not found.' });
-
-    if (!actorIsSuperAdmin && !adminCanManageTarget(actor, target)) {
-        return res.status(404).json({ error: 'User not found.' });
-    }
 
     try {
         const deleted = await authService.deleteUser(id);
@@ -391,47 +350,9 @@ router.delete('/users/:id', requireApiAuth, requireAdminOrAbove, async (req, res
         });
         res.json({ ok: true });
     } catch (err) {
-        if (err.code === 'LAST_ADMIN') return res.status(400).json({ error: err.message });
-        if (err.code === 'SUPER_ADMIN_UNDELETABLE') return res.status(400).json({ error: err.message });
+        if (err.code === 'LAST_SUPER_ADMIN') return res.status(400).json({ error: err.message });
         logger.error('AUTH', 'Failed to delete user:', err.message);
         res.status(500).json({ error: 'Could not delete user.' });
-    }
-});
-
-router.post('/users/:id/promote-super-admin', requireApiAuth, requireSuperAdmin, async (req, res) => {
-    const targetId = Number(req.params.id);
-    if (!Number.isInteger(targetId) || targetId < 1) return res.status(400).json({ error: 'Invalid user id.' });
-
-    const actorId = req.session.id;
-    const actorUsername = req.session.username;
-    const actorRole = req.session.role;
-
-    try {
-        const result = await authService.promoteSuperAdmin(actorId, targetId);
-        logger.info('AUTH', `SA(HAL) seat handed from user ${result.demoted} to user ${result.promoted} by "${actorUsername}"`);
-        await logActivity({
-            category: 'USER',
-            action: 'PROMOTE_SUPER_ADMIN',
-            status: 'SUCCESS',
-
-            actorId,
-            actorUsername,
-            actorRole,
-
-            targetType: 'USER',
-            targetId: String(targetId),
-
-            detail: { demoted: result.demoted, promoted: result.promoted },
-
-            ipAddress: req.ip
-        });
-        res.json({ ok: true, demoted: result.demoted, promoted: result.promoted });
-    } catch (err) {
-        if (['NOT_SUPER_ADMIN', 'NOT_FOUND', 'INVALID_PROMOTION_TARGET', 'ALREADY_SUPER_ADMIN'].includes(err.code)) {
-            return res.status(400).json({ error: err.message });
-        }
-        logger.error('AUTH', 'Failed to promote SA(HAL):', err.message);
-        res.status(500).json({ error: 'Could not complete promotion.' });
     }
 });
 

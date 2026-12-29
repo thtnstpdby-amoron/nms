@@ -1003,3 +1003,73 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_assigned ON jobs (assigned_to, status);
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC);
+
+
+-- ============================================================================
+-- Clients, billing and jobs (2026-12-29).
+
+-- "admin" manages clients and billing now; the separate billing role is gone.
+UPDATE users SET role = 'admin' WHERE role = 'billing';
+
+-- The plan, the due date and the contact data belong to the client.
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS service_plan_id INTEGER REFERENCES service_plans (id) ON DELETE RESTRICT;
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS due_on DATE;
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS last_paid_on DATE;
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS phone2 TEXT CHECK (phone2 IS NULL OR phone2 ~ '^\+?[0-9][0-9 ()-]{4,30}$');
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS email TEXT CHECK (email IS NULL OR length(email) <= 254);
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS billing_notes TEXT CHECK (billing_notes IS NULL OR length(billing_notes) <= 2000);
+CREATE INDEX IF NOT EXISTS idx_ftth_customers_plan ON ftth_customers (service_plan_id) WHERE service_plan_id IS NOT NULL;
+
+-- Plans given to ONUs before clients had them move to the client of the ONU.
+UPDATE ftth_customers c SET service_plan_id = o.service_plan_id
+  FROM onus o
+ WHERE o.olt_id = c.olt_id AND o.onu_index = c.onu_index AND o.service_plan_id IS NOT NULL AND c.service_plan_id IS NULL;
+UPDATE onus o SET service_plan_id = NULL, service_plan_at = NULL
+ WHERE service_plan_id IS NOT NULL
+   AND EXISTS (SELECT 1 FROM ftth_customers c WHERE c.olt_id = o.olt_id AND c.onu_index = o.onu_index);
+
+-- A job is about a client, can have a team, and can be asked for or delayed.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS customer_id INTEGER REFERENCES ftth_customers (id) ON DELETE SET NULL;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS customer_name TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS delay_to DATE;            -- set: an answer to a delay request is open
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS delay_reason TEXT CHECK (delay_reason IS NULL OR length(delay_reason) <= 500);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS delay_by INTEGER REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS delay_name TEXT;
+ALTER TABLE jobs ALTER COLUMN assigned_name DROP NOT NULL;
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_status_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_status_check CHECK (status IN ('requested', 'assigned', 'in_progress', 'done', 'cancelled', 'rejected'));
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_result_note_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_result_note_check CHECK (result_note IS NULL OR length(result_note) <= 4000);
+CREATE INDEX IF NOT EXISTS idx_jobs_customer ON jobs (customer_id) WHERE customer_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS job_members (
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    username TEXT NOT NULL,                     -- kept when the account is deleted
+    user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (job_id, username)
+);
+CREATE INDEX IF NOT EXISTS idx_job_members_user ON job_members (user_id);
+
+-- Photos of the work. In the database, so that a backup holds them too; the
+-- app and the web page make them small before they send them.
+CREATE TABLE IF NOT EXISTS job_files (
+    id SERIAL PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    mime TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+    size INTEGER NOT NULL,
+    data BYTEA NOT NULL,
+    uploaded_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    uploaded_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_job_files_job ON job_files (job_id);
+
+-- Jobs from before: one technician, and an ONU instead of a client.
+INSERT INTO job_members (job_id, username, user_id, assigned_at)
+SELECT id, assigned_name, assigned_to, assigned_at FROM jobs WHERE assigned_name IS NOT NULL
+ON CONFLICT DO NOTHING;
+UPDATE jobs SET assigned_name = NULL, assigned_to = NULL WHERE assigned_name IS NOT NULL;
+UPDATE jobs j SET customer_id = c.id, customer_name = c.name, olt_id = NULL, onu_index = NULL
+  FROM ftth_customers c
+ WHERE j.customer_id IS NULL AND j.onu_index IS NOT NULL AND c.olt_id = j.olt_id AND c.onu_index = j.onu_index;

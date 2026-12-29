@@ -1,5 +1,5 @@
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { oltSsh, escapeHtml } from '../utils/oltSsh.js';
 import { createOnuConfigForm } from '../components/onuConfigForm.js';
 import { mountOnuConfigLog } from '../components/configLog.js';
@@ -32,8 +32,8 @@ function saveDefaults(oltId, form) {
 const STEPS = ['Configure', 'Preview', 'Apply', 'Result'];
 
 export function renderOnuRegisterAdvancedPage({ appView, routerId: oltId, params }) {
-    if (!oltId || !hasAdminPrivileges(store.currentUser)) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Register ONU' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Registering ONUs requires administrator privileges.' })}</div></div>`;
+    if (!oltId || !isSuperAdmin(store.currentUser)) {
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Register ONU' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Registering ONUs is only for SA(HAL).' })}</div></div>`;
         return () => {};
     }
 

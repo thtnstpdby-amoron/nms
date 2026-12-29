@@ -3,6 +3,7 @@
 //   GET /api/ftth/map-config          basemap settings (no secrets)
 //   GET /api/ftth/olts/:oltId/map     areas + ODPs + ONU->ODP links (DB, SELECT only);
 //                                     with the 2B schema also OTBs, ODCs, customers
+//   GET /api/ftth/map, /live          the same for all OLTs of the user
 //   GET /api/ftth/olts/:oltId/live    ONU status from the poll state in memory
 //
 // Nothing in this file writes to the database, sends SNMP/SSH, or triggers
@@ -15,6 +16,7 @@
 
 const express = require('express');
 const { requireApiAuth } = require('../authMiddleware.js');
+const roles = require('../../utils/roles.js');
 const { buildLiveSnapshot } = require('../../services/ftthLiveStatus.js');
 const ftthSchema = require('../../services/ftthSchema.js');
 const ftthAssetService = require('../../services/ftthAssetService.js');
@@ -22,20 +24,10 @@ const { createFtthAssetRouter } = require('./ftthAssets.js');
 const { createFtthTraceExportRouter } = require('./ftthTraceExport.js');
 const { createFtthImportRouter } = require('./ftthImport.js');
 
-// Same rules as src/server/routes/topology.js (canAccessOlt and
-// requireTopologyEditor). Repeated here so that file is not changed in 2A;
-// test/ftth/routes.test.js checks both behave the same.
-function canAccessOlt(session, olt) {
-    if (!session || !olt) return false;
-    if (session.role === 'SA(HAL)') return true;
-    if (!olt.area) return false;
-    return Array.isArray(session.areas) && session.areas.includes(olt.area);
-}
-
-function canEditTopology(session) {
-    const role = session?.role;
-    return role === 'admin' || role === 'SA(HAL)' || role === 'lead-technician';
-}
+// The map shows the network of the user's areas to every role; the OLT itself
+// (name, PON ports, serials) only to those who work with OLTs.
+const canAccessOlt = roles.inScope;
+const canEditTopology = (session) => roles.canEditNetwork(session?.role);
 
 // A pair is usable on the map only when both values are finite, in range and
 // not the (0,0) placeholder. Anything else is "missing" or "invalid", and the
@@ -54,7 +46,7 @@ function coordState(lat, lng) {
 // (see CONFIGURATION.md). The browser loads the tiles itself, so an access key
 // inside the URL is visible to every signed-in user.
 const ESRI_IMAGERY = {
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false',     // 404 instead of a grey "no data" picture
     attribution: 'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | Esri, Maxar, Earthstar Geographics, and the GIS User Community'
 };
 
@@ -66,7 +58,8 @@ function satelliteBasemap(env = process.env) {
         label: 'Satellite',
         url,
         attribution: env.SATELLITE_ATTRIBUTION || (url === ESRI_IMAGERY.url ? ESRI_IMAGERY.attribution : ''),
-        maxZoom: 19
+        maxZoom: 22,
+        maxNativeZoom: 19         // closer than this, and where a tile is missing, the map enlarges the last one
     };
 }
 
@@ -78,7 +71,8 @@ function mapConfig() {
             label: 'Map',
             url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
-            maxZoom: 19
+            maxZoom: 22,
+            maxNativeZoom: 19
         }, ...(satellite ? [satellite] : [])],
         liveRefreshMs: 30000
     };
@@ -106,49 +100,91 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
         res.json(mapConfig());
     });
 
+    // Which ONU hangs on which ODP: the links made in Topology, and for the
+    // other ONUs the ODP of the client who uses them.
+    function allLinks(links, customers) {
+        const out = links.map(l => ({ onuIndex: String(l.onu_index), odpId: l.odp_id }));
+        const known = new Set(out.map(l => l.onuIndex));
+        for (const c of customers) {
+            if (c.onuIndex && c.odpId && !known.has(String(c.onuIndex))) out.push({ onuIndex: String(c.onuIndex), odpId: c.odpId });
+        }
+        return out;
+    }
+
+    async function networkOf(olt) {
+        const [areas, odps, links] = await Promise.all([
+            ftthService.listAreasForOlt(olt.id),
+            ftthService.listOdpsForOlt(olt.id),
+            ftthService.listOdpAssignments(olt.id)
+        ]);
+        // Phase 2B assets, only when the 2B schema is installed.
+        const installed = await ftthSchema.isInstalled();
+        const assets = installed ? await ftthAssetService.listForMap(olt.id) : null;
+        return {
+            areas: areas.map(a => ({ id: a.id, name: a.name, description: a.description ?? null })),
+            odps: odps.map(o => {
+                const state = coordState(o.latitude, o.longitude);
+                return {
+                    id: o.id,
+                    areaId: o.area_id,
+                    areaName: o.area_name,
+                    name: o.name,
+                    description: o.description ?? null,
+                    latitude: state === 'ok' ? Number(o.latitude) : null,
+                    longitude: state === 'ok' ? Number(o.longitude) : null,
+                    coordState: state,
+                    splitterPorts: o.splitter_ports ?? null,
+                    // Ports in use as the database counts them (customers + ONUs).
+                    usedPorts: Number(o.assigned_count) || 0,
+                    assignedCount: Number(o.assigned_count) || 0,
+                    odcId: assets?.odpOdc[o.id] ?? null,
+                    updatedAt: o.updated_at ?? null
+                };
+            }),
+            links: allLinks(links, assets?.customers ?? []),
+            ftth: { installed },
+            otbs: assets?.otbs ?? [],
+            odcs: assets?.odcs ?? [],
+            customers: assets?.customers ?? [],
+            generatedAt: new Date(now()).toISOString()
+        };
+    }
+
+    const permissions = (session) => ({ canEdit: canEditTopology(session), canEditCustomers: roles.canEditCustomers(session.role) });
+    // Only non-secret OLT fields. No IP, port, community or SSH data.
+    const oltFields = (session, olt) => ({
+        id: olt.id, name: roles.hasOltAccess(session.role) || roles.canEditCustomers(session.role) ? olt.name : null,
+        area: olt.area ?? null, vendorProfile: olt.vendorProfile ?? null
+    });
+    const liveOf = (session, olt) => {
+        const snap = buildLiveSnapshot(getOltConnection(olt.id), now());
+        if (!roles.hasOltAccess(session.role)) for (const o of snap.onus) { o.ponLabel = null; o.ponId = null; o.onuId = null; }
+        return snap;
+    };
+
     router.get('/olts/:oltId/map', requireApiAuth, async (req, res) => {
         const olt = loadOlt(req, res);
         if (!olt) return;
         try {
-            const [areas, odps, links] = await Promise.all([
-                ftthService.listAreasForOlt(olt.id),
-                ftthService.listOdpsForOlt(olt.id),
-                ftthService.listOdpAssignments(olt.id)
-            ]);
-            // Phase 2B assets, only when the 2B schema is installed.
-            const installed = await ftthSchema.isInstalled();
-            const assets = installed ? await ftthAssetService.listForMap(olt.id) : null;
-            res.json({
-                // Only non-secret OLT fields. No IP, port, community or SSH data.
-                olt: { id: olt.id, name: olt.name, area: olt.area ?? null, vendorProfile: olt.vendorProfile ?? null },
-                canEdit: canEditTopology(req.session),
-                areas: areas.map(a => ({ id: a.id, name: a.name, description: a.description ?? null })),
-                odps: odps.map(o => {
-                    const state = coordState(o.latitude, o.longitude);
-                    return {
-                        id: o.id,
-                        areaId: o.area_id,
-                        areaName: o.area_name,
-                        name: o.name,
-                        description: o.description ?? null,
-                        latitude: state === 'ok' ? Number(o.latitude) : null,
-                        longitude: state === 'ok' ? Number(o.longitude) : null,
-                        coordState: state,
-                        splitterPorts: o.splitter_ports ?? null,
-                        // Ports in use as the database counts them (customers + ONUs).
-                        usedPorts: Number(o.assigned_count) || 0,
-                        assignedCount: Number(o.assigned_count) || 0,
-                        odcId: assets?.odpOdc[o.id] ?? null,
-                        updatedAt: o.updated_at ?? null
-                    };
-                }),
-                links: links.map(l => ({ onuIndex: String(l.onu_index), odpId: l.odp_id })),
-                ftth: { installed },
-                otbs: assets?.otbs ?? [],
-                odcs: assets?.odcs ?? [],
-                customers: assets?.customers ?? [],
-                generatedAt: new Date(now()).toISOString()
-            });
+            res.json({ olt: oltFields(req.session, olt), ...permissions(req.session), ...await networkOf(olt), generatedAt: new Date(now()).toISOString() });
+        } catch (err) {
+            console.error(err);
+            res.status(500).json({ error: 'Failed to load map data.' });
+        }
+    });
+
+    // The same for every OLT of the user in one answer: each row has its oltId.
+    router.get('/map', requireApiAuth, async (req, res) => {
+        try {
+            const olts = oltStore.getOlts().filter(o => canAccessOlt(req.session, o));
+            const all = { areas: [], odps: [], links: [], otbs: [], odcs: [], customers: [] };
+            let installed = true;
+            for (const olt of olts) {
+                const net = await networkOf(olt);
+                installed = net.ftth.installed;
+                for (const key of Object.keys(all)) for (const row of net[key]) all[key].push({ oltId: olt.id, ...row });
+            }
+            res.json({ olts: olts.map(o => oltFields(req.session, o)), ...permissions(req.session), ...all, ftth: { installed }, generatedAt: new Date(now()).toISOString() });
         } catch (err) {
             console.error(err);
             res.status(500).json({ error: 'Failed to load map data.' });
@@ -159,7 +195,12 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
         const olt = loadOlt(req, res);
         if (!olt) return;
         res.set('Cache-Control', 'no-store');
-        res.json(buildLiveSnapshot(getOltConnection(olt.id), now()));
+        res.json(liveOf(req.session, olt));
+    });
+
+    router.get('/live', requireApiAuth, (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        res.json({ olts: oltStore.getOlts().filter(o => canAccessOlt(req.session, o)).map(o => ({ oltId: o.id, ...liveOf(req.session, o) })) });
     });
 
     // Phase 2B-2: OTB, ODC, customers, ODP ports, nearest ODP.

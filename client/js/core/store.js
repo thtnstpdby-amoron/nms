@@ -183,8 +183,8 @@ export const store = {
         } else if (payload.type === 'notification-new') {
 
             this.notifications.unshift(payload.data);
-            if (this.notifications.length > 10) {
-                this.notifications.length = 10;
+            if (this.notifications.length > 30) {
+                this.notifications.length = 30;
             }
             this._updateUnreadCount();
             this.notify();

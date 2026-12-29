@@ -1,8 +1,9 @@
-// FTTH Map: a geographic view of the ODPs stored in the Topology module,
+// FTTH Map: the network of every OLT the user has, or of one (oltId). A geographic view of the ODPs stored in the Topology module,
 // with ONU status from the poll state the server already holds in memory
 // (phase 2A), plus OTB, ODC and customer records (phase 2B-2).
 //
-// Data: GET /api/ftth/olts/:id/map (DB, read-only) + /live (memory, read-only).
+// Data: GET /api/ftth/map (DB, read-only) + /live (memory, read-only), and the
+// same under /api/ftth/olts/:id for one OLT.
 // Writes made by this file: moving or placing an ODP, through the existing
 // PATCH /api/topology/odps/:id. Adding and editing OTB, ODC, ODP and
 // customers is done by components/ftth/ftthAssetPanel.js. Phase 2B-3a adds
@@ -11,11 +12,13 @@
 // permissions on every write. This page never sends a WebSocket command to
 // the OLT.
 import { loadLeaflet } from '../components/ftth/leaflet.js';
+import { baseLayer, followMe } from '../components/ftth/tiles.js';
+import { hasOltAccess, worksOutside } from '../utils/roles.js';
 import { store } from '../core/store.js';
-import { icon, esc, toast, confirmDialog, onuStatusBadge, fmtRelative, searchInputHtml, bindSearchInput, bindDropdown } from '../utils/ui.js';
+import { icon, esc, toast, confirmDialog, onuStatusBadge, fmtRelative, openDialog, searchInputHtml, bindSearchInput, bindDropdown } from '../utils/ui.js';
 import {
-    HEALTH, HEALTH_ORDER, buildModel, search, visibleOdps, matchesFilter, DEFAULT_LAYERS,
-    coordState, utilizationTone, formatDbm, distanceMeters, onuLabel, editAllowed
+    HEALTH, HEALTH_ORDER, buildNetworkModel, onuKey, search, visibleOdps, matchesFilter, DEFAULT_LAYERS,
+    coordState, utilizationTone, formatDbm, distanceMeters, onuLabel, editAllowed, customerEditAllowed
 } from '../components/ftth/ftthModel.js';
 import { odpMarkerHtml, clusterHtml, HEALTH_DOT, otbMarkerHtml, odcMarkerHtml, customerMarkerHtml, candidateMarkerHtml } from '../components/ftth/ftthIcons.js';
 import {
@@ -63,18 +66,14 @@ function loadLayers() {
 const fmtCoord = (v) => Number(v).toFixed(6);
 const pctText = (p) => (p == null ? '—' : `${p}%`);
 
-export function renderFtthMapPage({ appView, oltId }) {
-    if (!oltId) {
-        appView.innerHTML = '<h3>Error: No OLT ID provided.</h3>';
-        return () => {};
-    }
-
+/** oltId null: every OLT. params: ?client=<id> opens that client. */
+export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     const state = {
         L: null, map: null, config: null,
         mapData: null, live: null, model: null,
         tab: 'network', filter: 'all', query: '',
         layers: loadLayers(),
-        selected: null,            // { kind: 'odp'|'otb'|'odc'|'customer', id } | { kind: 'onu', index }
+        selected: null,            // { kind: 'odp'|'otb'|'odc'|'customer', id } | { kind: 'onu', key }
         assets: buildAssetModel(null),
         custFilter: 'all',
         pick: null,                // { cb } while a form waits for a map click
@@ -86,17 +85,18 @@ export function renderFtthMapPage({ appView, oltId }) {
         openGroups: new Set(),
         timer: null, destroyed: false, loadError: null
     };
+    const byOlt = hasOltAccess(store.currentUser);
     const userCanEdit = editAllowed(store.currentUser, true);
     let assetPanel = null;         // created once the page elements exist
 
     appView.classList.add('is-fullbleed');
     appView.innerHTML = `
-        <div class="ftth-page${localStorage.getItem(SIDEBAR_KEY) === '1' ? ' sidebar-collapsed' : ''}" id="ftth-page">
+        <div class="ftth-page${localStorage.getItem(SIDEBAR_KEY) === '1' || window.matchMedia('(max-width: 899px)').matches ? ' sidebar-collapsed' : ''}" id="ftth-page">
             <div class="ftth-toolbar">
                 <button type="button" class="btn btn-icon btn-ghost" id="ftth-toggle-sidebar" data-tip="Toggle panel" aria-label="Toggle panel">${icon('panelLeft')}</button>
                 <div class="ftth-title">${icon('mapPin', { size: 18 })}<span>FTTH Map</span></div>
                 <div class="ftth-toolbar-spacer"></div>
-                <label class="ftth-olt-select">
+                <label class="ftth-olt-select" ${byOlt ? '' : 'hidden'}>
                     ${icon('olt', { size: 15 })}
                     <select id="ftth-olt" class="input-field" aria-label="OLT"></select>
                 </label>
@@ -118,11 +118,11 @@ export function renderFtthMapPage({ appView, oltId }) {
                         <button type="button" class="btn btn-sm" id="ftth-export-side" aria-haspopup="menu" aria-expanded="false">${icon('download', { size: 14 })}Export CSV${icon('chevronDown', { size: 14 })}</button>
                         <div class="dropdown-panel ftth-add-menu" id="ftth-export-side-menu" role="menu" hidden></div>
                     </div>
-                    <div class="ftth-search">${searchInputHtml({ id: 'ftth-search', placeholder: 'Search ODP, ODC, OTB, customer, ONU…' })}</div>
+                    <div class="ftth-search">${searchInputHtml({ id: 'ftth-search', placeholder: 'Search ODP, ODC, OTB, client…' })}</div>
                     <div class="ftth-tabs" role="tablist">
                         <button type="button" role="tab" data-tab="network" class="is-active">Network</button>
-                        <button type="button" role="tab" data-tab="customers">Customers</button>
-                        <button type="button" role="tab" data-tab="services">Services</button>
+                        <button type="button" role="tab" data-tab="customers">Clients</button>
+                        <button type="button" role="tab" data-tab="services" ${byOlt ? '' : 'hidden'}>Services</button>
                         <button type="button" role="tab" data-tab="layers">Layers</button>
                     </div>
                     <div class="ftth-tab-body" id="ftth-tab-body"></div>
@@ -147,30 +147,34 @@ export function renderFtthMapPage({ appView, oltId }) {
         if (!sel) return;
         const olts = store.olts || [];
         // The store notifies on every WebSocket message; redraw only on change.
-        const sig = `${olts.map(o => `${o.id}:${o.name}`).join('|')}#${state.mapData?.olt?.name ?? ''}`;
+        const sig = `${olts.map(o => `${o.id}:${o.name}`).join('|')}`;
         if (sig === pickerSig) return;
         pickerSig = sig;
-        const known = olts.some(o => o.id === oltId);
+        const known = !oltId || olts.some(o => o.id === oltId);
         const opts = olts.map(o => `<option value="${esc(o.id)}"${o.id === oltId ? ' selected' : ''}>${esc(o.name)}</option>`);
-        if (!known) opts.unshift(`<option value="${esc(oltId)}" selected>${esc(state.mapData?.olt?.name || oltId)}</option>`);
+        if (!known) opts.unshift(`<option value="${esc(oltId)}" selected>${esc(oltId)}</option>`);
+        opts.unshift(`<option value=""${oltId ? '' : ' selected'}>All OLTs</option>`);
         sel.innerHTML = opts.join('');
     }
     $('#ftth-olt').addEventListener('change', (e) => {
-        if (e.target.value && e.target.value !== oltId) window.location.hash = `#/olt/${encodeURIComponent(e.target.value)}/map`;
+        window.location.hash = e.target.value ? `#/olt/${encodeURIComponent(e.target.value)}/map` : '#/map';
     });
     const onStore = () => renderOltPicker();
     store.subscribe(onStore);
 
     /* ------------------------------------------------------------ data */
     async function loadMapData() {
-        state.mapData = await getJson(`/api/ftth/olts/${encodeURIComponent(oltId)}/map`);
+        if (!oltId) { state.mapData = await getJson('/api/ftth/map'); return; }
+        const { olt, ...one } = await getJson(`/api/ftth/olts/${encodeURIComponent(oltId)}/map`);
+        for (const key of ['areas', 'odps', 'links', 'otbs', 'odcs', 'customers']) one[key] = (one[key] ?? []).map(r => ({ oltId, ...r }));
+        state.mapData = { ...one, olts: [olt] };
     }
     async function loadLive() {
-        state.live = await getJson(`/api/ftth/olts/${encodeURIComponent(oltId)}/live`);
+        state.live = oltId ? { olts: [{ oltId, ...await getJson(`/api/ftth/olts/${encodeURIComponent(oltId)}/live`) }] } : await getJson('/api/ftth/live');
     }
     function rebuild() {
         if (!state.mapData) return;
-        state.model = buildModel(state.mapData, state.live);
+        state.model = buildNetworkModel(state.mapData, state.live);
         state.assets = buildAssetModel(state.mapData);
         renderAll();
     }
@@ -217,25 +221,26 @@ export function renderFtthMapPage({ appView, oltId }) {
     }
 
     function renderLinkStatus() {
-        const link = state.model?.link;
+        const m = state.model;
         const el = $('#ftth-link');
-        if (!link) { el.innerHTML = ''; return; }
-        const tone = link.fresh ? (link.status === 'degraded' ? 'warning' : 'success') : 'neutral';
-        const label = link.fresh ? (link.status === 'degraded' ? 'Polling degraded' : 'Live') : 'Status unknown';
-        const age = link.lastSeen ? ` · polled ${fmtRelative(link.lastSeen)}` : '';
-        el.innerHTML = `<span class="badge badge-${tone} badge-sm"><span class="dot"></span>${label}</span><span class="ftth-link-age hide-sm">${esc(age)}</span>`;
+        if (!m?.olts.length) { el.innerHTML = ''; return; }
+        const [tone, label] = !m.fresh ? ['neutral', 'Status unknown'] : m.stale.length ? ['warning', 'Partly live'] : ['success', 'Live'];
+        el.innerHTML = `<span class="badge badge-${tone} badge-sm"><span class="dot"></span>${label}</span>`;
     }
 
     function renderOltCard() {
         const m = state.model;
         if (!m) return;
-        $('#ftth-olt-card').innerHTML = `
-            <div class="ftth-olt-name">${icon('olt', { size: 16 })}<strong>${esc(m.olt?.name ?? oltId)}</strong></div>
+        const olt = oltId ? m.olts[0] : null;
+        $('#ftth-olt-card').hidden = !byOlt;
+        $('#ftth-olt-card').innerHTML = olt ? `
+            <div class="ftth-olt-name">${icon('olt', { size: 16 })}<strong>${esc(olt.name ?? oltId)}</strong></div>
             <div class="ftth-olt-meta">
-                ${m.olt?.area ? `<span>Area: ${esc(m.olt.area)}</span>` : ''}
-                ${m.olt?.vendorProfile === 'zte300' ? '<span>ZTE C300</span>' : ''}
-            </div>
-            <div class="ftth-olt-meta text-muted">OLT location is not recorded yet.</div>`;
+                ${olt.area ? `<span>Area: ${esc(olt.area)}</span>` : ''}
+                <a href="#/map">Show all OLTs</a>
+            </div>` : `
+            <div class="ftth-olt-name">${icon('olt', { size: 16 })}<strong>All OLTs</strong></div>
+            <div class="ftth-olt-meta">${m.olts.length} OLT${m.olts.length === 1 ? '' : 's'}</div>`;
     }
 
     function statTile(label, value, sub = '', tone = '') {
@@ -310,7 +315,7 @@ export function renderFtthMapPage({ appView, oltId }) {
             ${statsHtml(m.summary, m.fresh)}
             <div class="ftth-filters">${filters.map(([k, l]) => `<button type="button" class="ftth-filter${state.filter === k ? ' is-active' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
             <div class="ftth-section-title">ODP <span class="ftth-count">${m.odps.length}</span></div>
-            ${groups || `<div class="ftth-empty-list">${m.odps.length ? 'No ODP matches this filter.' : 'No ODP has been created for this OLT yet.'}${!m.odps.length && userCanEdit ? ` <a href="#/olt/${encodeURIComponent(oltId)}/topology">Open Topology</a>` : ''}</div>`}
+            ${groups || `<div class="ftth-empty-list">${m.odps.length ? 'No ODP matches this filter.' : 'No ODP has been created yet.'}</div>`}
             ${assetSectionsHtml()}`;
     }
 
@@ -351,22 +356,22 @@ export function renderFtthMapPage({ appView, oltId }) {
         const a = state.assets;
         if (!a.installed) {
             return `
-                <div class="ftth-section-title is-muted">OTB · ODC · Customers</div>
+                <div class="ftth-section-title is-muted">OTB · ODC · Clients</div>
                 <div class="ftth-empty-list">Not enabled on this server yet (FTTH database tables not installed).</div>`;
         }
         const addBtn = (kind, label) => (canEditHere() ? ` <button type="button" class="btn btn-sm btn-ghost ftth-section-add" data-add="${kind}">${icon('plus', { size: 12 })}${label}</button>` : '');
         return `
             <div class="ftth-section-title">ODC <span class="ftth-count">${a.odcs.length}</span>${addBtn('odc', 'Add')}</div>
-            ${a.odcs.length ? a.odcs.map(x => assetRowHtml('odc', x)).join('') : '<div class="ftth-empty-list">No ODC recorded for this OLT.</div>'}
+            ${a.odcs.length ? a.odcs.map(x => assetRowHtml('odc', x)).join('') : '<div class="ftth-empty-list">No ODC recorded yet.</div>'}
             <div class="ftth-section-title">OTB <span class="ftth-count">${a.otbs.length}</span>${addBtn('otb', 'Add')}</div>
-            ${a.otbs.length ? a.otbs.map(x => assetRowHtml('otb', x)).join('') : '<div class="ftth-empty-list">No OTB recorded for this OLT.</div>'}
+            ${a.otbs.length ? a.otbs.map(x => assetRowHtml('otb', x)).join('') : '<div class="ftth-empty-list">No OTB recorded yet.</div>'}
             <div class="ftth-section-title is-muted">Poles · Cables</div>
             <div class="ftth-empty-list">Not available yet.</div>`;
     }
 
     function customersTabHtml() {
         const a = state.assets;
-        if (!a.installed) return '<div class="ftth-empty-list">Customer records are not enabled on this server yet (FTTH database tables not installed).</div>';
+        if (!a.installed) return '<div class="ftth-empty-list">Client records are not enabled on this server yet (FTTH database tables not installed).</div>';
         const s = a.summary;
         const filters = [['all', 'All'], ['noodp', 'No ODP'], ['noonu', 'No ONU'], ['nocoords', 'No location'], ['active', 'Service active'], ['suspended', 'Suspended']];
         const match = (c) => {
@@ -383,24 +388,24 @@ export function renderFtthMapPage({ appView, oltId }) {
         const shown = list.slice(0, CUSTOMER_LIST_MAX);
         return `
             <div class="ftth-stats is-3">
-                ${statTile('Customers', s.customers, `${s.customersOnMap} on map`)}
+                ${statTile('Clients', s.customers, `${s.customersOnMap} on map`)}
                 ${statTile('No ODP', s.customersWithoutOdp, 'ODP not chosen yet', s.customersWithoutOdp ? 'warning' : '')}
                 ${statTile('No ONU', s.customersWithoutOnu, 'not bound to an ONU', '')}
             </div>
-            ${canEditHere() ? `<button type="button" class="btn btn-primary btn-block ftth-add-customer" data-add="customer">${icon('plus', { size: 15 })}Add customer</button>` : ''}
+            ${canEditClients() ? `<button type="button" class="btn btn-primary btn-block ftth-add-customer" data-add="customer">${icon('plus', { size: 15 })}Add client</button>` : ''}
             <div class="ftth-filters">${filters.map(([k, l]) => `<button type="button" class="ftth-filter${state.custFilter === k ? ' is-active' : ''}" data-cfilter="${k}">${l}</button>`).join('')}</div>
-            ${shown.length ? shown.map(c => assetRowHtml('customer', c)).join('') : `<div class="ftth-empty-list">${a.customers.length ? 'No customer matches this filter.' : 'No customer recorded for this OLT yet.'}</div>`}
-            ${list.length > shown.length ? `<div class="ftth-hint">Showing ${shown.length} of ${list.length}. Use the search box to find a customer.</div>` : ''}`;
+            ${shown.length ? shown.map(c => assetRowHtml('customer', c)).join('') : `<div class="ftth-empty-list">${a.customers.length ? 'No client matches this filter.' : 'No client recorded yet.'}</div>`}
+            ${list.length > shown.length ? `<div class="ftth-hint">Showing ${shown.length} of ${list.length}. Use the search box to find a client.</div>` : ''}`;
     }
 
     function onuRowHtml(onu, odp) {
-        const sel = state.selected?.kind === 'onu' && state.selected.index === onu.index;
-        const fresh = state.model.fresh;
+        const sel = state.selected?.kind === 'onu' && state.selected.key === onu.key;
+        const fresh = onu.fresh;
         const statusHtml = fresh && onu.inPoll
             ? onuStatusBadge(onu.status, { small: true })
             : `<span class="badge badge-neutral badge-sm"><span class="dot"></span>Unknown</span>`;
         return `
-            <button type="button" class="ftth-row${sel ? ' is-selected' : ''}" data-onu="${esc(onu.index)}" data-onu-odp="${odp ? odp.id : ''}">
+            <button type="button" class="ftth-row${sel ? ' is-selected' : ''}" data-onu="${esc(onu.key)}" data-onu-odp="${odp ? odp.id : ''}">
                 ${HEALTH_DOT(onu.health)}
                 <span class="ftth-row-main">
                     <span class="ftth-row-title">${esc(onu.name || onuLabel(onu))}</span>
@@ -443,7 +448,7 @@ export function renderFtthMapPage({ appView, oltId }) {
             ${row('', 'ONU', 'ONUs have no coordinates; they are listed under their ODP', { disabled: true })}
             ${state.assets.installed ? row('otb', 'OTB', 'Drawn when a location is set', { checked: L.otb }) : row('', 'OTB', 'Not enabled on this server', { disabled: true })}
             ${state.assets.installed ? row('odc', 'ODC', 'Drawn when a location is set', { checked: L.odc }) : row('', 'ODC', 'Not enabled on this server', { disabled: true })}
-            ${state.assets.installed ? row('customer', 'Customers', 'Drawn when a location is set; colour = service status', { checked: L.customer }) : row('', 'Customers', 'Not enabled on this server', { disabled: true })}
+            ${state.assets.installed ? row('customer', 'Clients', 'Drawn when a location is set; colour = service status', { checked: L.customer }) : row('', 'Clients', 'Not enabled on this server', { disabled: true })}
             ${row('', 'Poles', 'Not available yet', { disabled: true })}
             <div class="ftth-section-title">Cables</div>
             ${row('', 'Feeder', 'Not available yet', { disabled: true })}
@@ -470,7 +475,7 @@ export function renderFtthMapPage({ appView, oltId }) {
                     <div><span class="ftth-legend-shape is-odp"></span>ODP</div>
                     <div><span class="ftth-legend-shape is-odc"></span>ODC</div>
                     <div><span class="ftth-legend-shape is-otb"></span>OTB</div>
-                    <div><span class="ftth-legend-shape is-customer"></span>Customer (colour = service status)</div>
+                    <div><span class="ftth-legend-shape is-customer"></span>Client (colour = service status)</div>
                     <div><span class="ftth-legend-line"></span>Nearest-ODP search: straight-line distance, not a cable</div>
                 </div>` : ''}
             </div>`;
@@ -595,8 +600,14 @@ export function renderFtthMapPage({ appView, oltId }) {
         if (!m.fresh) {
             el.hidden = false;
             el.className = 'ftth-banner is-warning';
-            const age = m.link.lastSeen ? ` Last successful poll ${fmtRelative(m.link.lastSeen)}.` : '';
-            el.innerHTML = `${icon('alert', { size: 15 })}<span><strong>ONU status unknown.</strong> ${esc(m.link.reason || '')}${esc(age)} Markers are grey; reported values are shown only as “last known”.</span>`;
+            const age = m.stale[0]?.lastSeen ? ` Last successful poll ${fmtRelative(m.stale[0].lastSeen)}.` : '';
+            el.innerHTML = `${icon('alert', { size: 15 })}<span><strong>Device status unknown.</strong> ${esc(m.stale[0]?.reason || '')}${esc(age)} Markers are grey; reported values are shown only as “last known”.</span>`;
+            return;
+        }
+        if (m.stale.length) {
+            el.hidden = false;
+            el.className = 'ftth-banner is-warning';
+            el.innerHTML = `${icon('alert', { size: 15 })}<span>${byOlt ? `<strong>Not polled now:</strong> ${esc(m.stale.map(s => s.name).join(', '))}. ` : ''}The state of some devices is not known.</span>`;
             return;
         }
         el.hidden = true;
@@ -612,18 +623,18 @@ export function renderFtthMapPage({ appView, oltId }) {
             <div class="ftth-empty-card">
                 ${icon('mapPin', { size: 20 })}
                 <strong>No ODP on the map yet</strong>
-                <span>${s.odpTotal ? `${s.odpTotal} ODP(s) exist but none has a location.${userCanEdit && state.model.canEdit ? ' Select one in the list and use “Set location”.' : ''}` : 'No ODP has been created for this OLT.'}</span>
+                <span>${s.odpTotal ? `${s.odpTotal} ODP(s) exist but none has a location.${userCanEdit && state.model.canEdit ? ' Select one in the list and use “Set location”.' : ''}` : 'No ODP has been created yet.'}</span>
             </div>`;
     }
 
     /* ------------------------------------------------------------ detail panel */
     function findOdp(id) { return state.model?.odps.find(o => o.id === id) ?? null; }
-    function findOnu(index) {
+    function findOnu(key) {
         for (const odp of state.model?.odps ?? []) {
-            const u = odp.onus.find(x => x.index === index);
+            const u = odp.onus.find(x => x.key === key);
             if (u) return { onu: u, odp };
         }
-        const u = state.model?.unlinkedOnus.find(x => x.index === index);
+        const u = state.model?.unlinkedOnus.find(x => x.key === key);
         return u ? { onu: u, odp: null } : null;
     }
 
@@ -633,13 +644,15 @@ export function renderFtthMapPage({ appView, oltId }) {
         return editAllowed(store.currentUser, state.model?.canEdit);
     }
 
+    const canEditClients = () => customerEditAllowed(store.currentUser, state.mapData?.canEditCustomers);
+
     function onuListHtml(odp) {
         if (!odp.onus.length) return '<div class="ftth-empty-list">No ONU is linked to this ODP.</div>';
         return odp.onus.map(u => onuRowHtml(u, odp)).join('');
     }
 
     function odpDetailHtml(odp) {
-        const fresh = state.model.fresh;
+        const fresh = odp.fresh;
         const util = odp.utilization;
         const c = odp.counts;
         const editing = state.edit && state.edit.odpId === odp.id;
@@ -649,7 +662,7 @@ export function renderFtthMapPage({ appView, oltId }) {
                     ? `<button type="button" class="btn btn-sm" data-act="move" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Move marker</button>`
                     : `<button type="button" class="btn btn-sm btn-primary" data-act="place" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Set location</button>`}
                 <button type="button" class="btn btn-sm" data-act="edit-odp" ${editing ? 'disabled' : ''}>${icon('edit', { size: 14 })}Edit ODP</button>
-                <a class="btn btn-sm" href="#/olt/${encodeURIComponent(oltId)}/topology">${icon('topology', { size: 14 })}Open in Topology</a>
+                <a class="btn btn-sm" href="#/olt/${encodeURIComponent(odp.oltId)}/topology">${icon('topology', { size: 14 })}Open in Topology</a>
             </div>` : '';
         const loc = odp.coordState === 'ok'
             ? `${fmtCoord(odp.latitude)}, ${fmtCoord(odp.longitude)}`
@@ -675,7 +688,7 @@ export function renderFtthMapPage({ appView, oltId }) {
                 <span>${HEALTH_DOT('warning')}${fresh ? c.warning : '—'}</span>
                 <span>${HEALTH_DOT('unknown')}${c.unknown}</span>
             </div>
-            ${!fresh ? `<div class="ftth-note is-warning">${icon('alert', { size: 14 })}<span>Status unknown: ${esc(state.model.link.reason || 'poll data not current')}</span></div>` : ''}
+            ${!fresh ? `<div class="ftth-note is-warning">${icon('alert', { size: 14 })}<span>Status unknown: ${esc(odp.link.reason || 'poll data not current')}</span></div>` : ''}
             ${actions}
             ${customersOfOdpHtml(odp)}
             <div class="ftth-section-title">ONUs <span class="ftth-count">${odp.onus.length}</span></div>
@@ -693,12 +706,12 @@ export function renderFtthMapPage({ appView, oltId }) {
         const list = state.assets.customers.filter(c => c.odpId === odp.id)
             .sort((a, b) => (a.odpPort ?? 999) - (b.odpPort ?? 999) || a.customerCode.localeCompare(b.customerCode));
         return `
-            <div class="ftth-section-title">Customers <span class="ftth-count">${list.length}</span></div>
-            <div class="ftth-detail-list">${list.length ? list.map(c => assetRowHtml('customer', c)).join('') : '<div class="ftth-empty-list">No customer on this ODP.</div>'}</div>`;
+            <div class="ftth-section-title">Clients <span class="ftth-count">${list.length}</span></div>
+            <div class="ftth-detail-list">${list.length ? list.map(c => assetRowHtml('customer', c)).join('') : '<div class="ftth-empty-list">No client on this ODP.</div>'}</div>`;
     }
 
     function onuDetailHtml(onu, odp) {
-        const fresh = state.model.fresh;
+        const fresh = onu.fresh;
         const statusLine = !onu.inPoll
             ? '<span class="text-muted">Not in the latest poll</span>'
             : fresh ? onuStatusBadge(onu.status, { small: true })
@@ -718,9 +731,9 @@ export function renderFtthMapPage({ appView, oltId }) {
                 <dt>ODP</dt><dd>${odp ? `<a href="#" data-goto-odp="${odp.id}">${esc(odp.name)}</a>` : '<span class="text-muted">Not linked</span>'}</dd>
             </dl>
             <div class="ftth-note">${icon('info', { size: 14 })}<span>ONUs have no coordinates. ${odp ? (odp.hasCoords ? 'The map shows its ODP.' : 'Its ODP has no location yet.') : 'Link it to an ODP in Topology to place it on the map.'}</span></div>
-            <div class="ftth-detail-actions">
-                <a class="btn btn-sm" href="#/olt/${encodeURIComponent(oltId)}/onu/${encodeURIComponent(onu.index)}">${icon('arrowUpRight', { size: 14 })}ONU details</a>
-            </div>`;
+            ${byOlt ? `<div class="ftth-detail-actions">
+                <a class="btn btn-sm" href="#/olt/${encodeURIComponent(onu.oltId)}/onu/${encodeURIComponent(onu.index)}">${icon('arrowUpRight', { size: 14 })}ONU details</a>
+            </div>` : ''}`;
     }
 
     function renderDetail() {
@@ -734,7 +747,7 @@ export function renderFtthMapPage({ appView, oltId }) {
             if (!odp) { state.selected = null; el.hidden = true; return; }
             el.innerHTML = odpDetailHtml(odp);
         } else {
-            const hit = findOnu(sel.index);
+            const hit = findOnu(sel.key);
             if (!hit) { state.selected = null; el.hidden = true; return; }
             el.innerHTML = onuDetailHtml(hit.onu, hit.odp);
         }
@@ -771,10 +784,10 @@ export function renderFtthMapPage({ appView, oltId }) {
         if (window.matchMedia('(max-width: 899px)').matches) page.classList.add('sidebar-collapsed');
     }
 
-    function selectOnu(index) {
+    function selectOnu(key) {
         leavePanel();
-        state.selected = { kind: 'onu', index };
-        const hit = findOnu(index);
+        state.selected = { kind: 'onu', key };
+        const hit = findOnu(key);
         renderTab();
         renderMarkers();
         renderDetail();
@@ -862,30 +875,50 @@ export function renderFtthMapPage({ appView, oltId }) {
     let addSig = '';
     function renderAddMenu() {
         const wrap = $('#ftth-add-wrap');
-        const can = canEditHere();
-        wrap.hidden = !can;
-        const sig = `${can}:${state.assets.installed}`;
+        const can = canEditHere(), clients = canEditClients();
+        wrap.hidden = !can && !clients;
+        const sig = `${can}:${clients}:${state.assets.installed}`;
         if (sig === addSig) return;
         addSig = sig;
         const item = (kind, iconName, label, desc) => `
             <button type="button" class="menu-item" role="menuitem" data-add="${kind}">${icon(iconName, { size: 16 })}<span class="ftth-menu-text"><span>${label}</span><span class="ftth-menu-desc">${desc}</span></span></button>`;
-        $('#ftth-add-menu').innerHTML = state.assets.installed
-            ? item('customer', 'user', 'Add customer', 'With Find nearest ODP')
+        $('#ftth-add-menu').innerHTML = !can ? item('customer', 'user', 'Add client', 'With Find nearest ODP') + item('import', 'upload', 'Import CSV', 'Many clients at once, with preview')
+            : state.assets.installed
+            ? item('customer', 'user', 'Add client', 'With Find nearest ODP')
               + item('odp', 'pin', 'Add ODP', 'Stored in Topology')
               + item('odc', 'archive', 'Add ODC', 'Distribution cabinet')
               + item('otb', 'server', 'Add OTB', 'Termination box')
               + '<div class="menu-sep"></div>'
               + item('import', 'upload', 'Import CSV', 'Many records at once, with preview')
             : item('odp', 'pin', 'Add ODP', 'Stored in Topology')
-              + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">OTB, ODC and customers are not enabled on this server yet.</div>';
+              + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">OTB, ODC and clients are not enabled on this server yet.</div>';
     }
 
-    function openAdd(kind) {
+    /** The OLT something is added to: asked only when there are several. */
+    async function chooseOlt(title) {
+        const olts = state.model?.olts ?? [];
+        if (olts.length < 2) return olts[0] ?? null;
+        return new Promise((resolve) => {
+            const dlg = openDialog({
+                title, width: 380,
+                body: `<label class="input-label" for="ftth-which">Network (OLT)</label><select id="ftth-which" class="input-field w-fill">${olts.map(o => `<option value="${esc(o.id)}">${esc(o.name ?? o.id)}</option>`).join('')}</select>`,
+                footer: '<button type="button" class="btn" data-role="cancel">Cancel</button><button type="button" class="btn btn-primary" data-role="ok">Continue</button>',
+                onClose: (r) => resolve(r || null)
+            });
+            dlg.footer.querySelector('[data-role="cancel"]').onclick = () => dlg.close();
+            dlg.footer.querySelector('[data-role="ok"]').onclick = () => dlg.close(olts.find(o => o.id === dlg.body.querySelector('select').value));
+        });
+    }
+
+    async function openAdd(kind) {
         addDropdown?.close();
-        if (!canEditHere()) return;
+        const own = kind === 'customer' || kind === 'import';
+        if (!canEditHere() && !(own && canEditClients())) return;
+        const olt = await chooseOlt(kind === 'import' ? 'Import CSV' : `Add ${kind === 'customer' ? 'client' : kind.toUpperCase()}`);
+        if (!olt || state.destroyed) return;
         if (kind === 'import') {
             openImportDialog({
-                oltId, oltName: state.mapData?.olt?.name ?? oltId,
+                oltId: olt.id, oltName: olt.name ?? 'this network', ...(canEditHere() ? {} : { kinds: ['customer'] }),
                 onImported: () => { if (!state.destroyed) reloadAll({ fit: true }); },
             });
             return;
@@ -893,10 +926,10 @@ export function renderFtthMapPage({ appView, oltId }) {
         state.selected = null;
         renderTab();
         renderMarkers();
-        if (kind === 'otb') assetPanel.openOtb();
-        else if (kind === 'odc') assetPanel.openOdc();
-        else if (kind === 'odp') assetPanel.openOdp();
-        else if (kind === 'customer') assetPanel.openCustomer();
+        if (kind === 'otb') assetPanel.openOtb(null, olt.id);
+        else if (kind === 'odc') assetPanel.openOdc(null, olt.id);
+        else if (kind === 'odp') assetPanel.openOdp(null, olt.id);
+        else if (kind === 'customer') assetPanel.openCustomer(null, olt.id);
         if (window.matchMedia('(max-width: 899px)').matches) page.classList.add('sidebar-collapsed');
     }
 
@@ -1033,14 +1066,17 @@ export function renderFtthMapPage({ appView, oltId }) {
     let exportSig = '';
     function renderExportMenu() {
         // canEdit comes from the server (same rule it applies to the export).
-        const opts = { installed: !!state.assets.installed, canEdit: !!state.mapData?.canEdit };
+        const opts = { installed: !!state.assets.installed, canEdit: !!state.mapData?.canEditCustomers };
+        const hide = !opts.canEdit;
+        $('#ftth-export-wrap').hidden = hide;
+        $('#ftth-export-side-wrap').hidden = hide;
         const sig = `${opts.installed}:${opts.canEdit}`;
         if (sig === exportSig) return;
         exportSig = sig;
         const html = EXPORT_KINDS.map(k => {
             const st = exportItemState(k, opts);
             return `<button type="button" class="menu-item" role="menuitem" data-export="${k.kind}"${st.disabled ? ' disabled' : ''}>${icon('fileText', { size: 16 })}<span class="ftth-menu-text"><span>${k.label}</span><span class="ftth-menu-desc">${esc(st.note)}</span></span></button>`;
-        }).join('') + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">Only this OLT. Each export is recorded in the activity log.</div>';
+        }).join('') + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">One OLT at a time. Each export is recorded in the activity log.</div>';
         // Toolbar menu on wide screens, sidebar menu on phones (CSS decides).
         $('#ftth-export-menu').innerHTML = html;
         $('#ftth-export-side-menu').innerHTML = html;
@@ -1051,15 +1087,17 @@ export function renderFtthMapPage({ appView, oltId }) {
         exportDropdown?.close();
         exportSideDropdown?.close();
         if (exporting) return;
+        const olt = await chooseOlt('Export CSV');
+        if (!olt) return;
         if (/\bNmsAndroid\//.test(navigator.userAgent)) {
             // Inside the Android app: its download manager saves the file.
-            window.location.href = exportUrl(oltId, kind);
+            window.location.href = exportUrl(olt.id, kind);
             return;
         }
         exporting = true;
         const label = EXPORT_KINDS.find(k => k.kind === kind)?.label ?? kind;
         try {
-            const { blob, headers } = await getFile(exportUrl(oltId, kind));
+            const { blob, headers } = await getFile(exportUrl(olt.id, kind));
             const name = downloadName(headers.get('Content-Disposition'), `ftth-${kind}s.csv`);
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -1078,21 +1116,21 @@ export function renderFtthMapPage({ appView, oltId }) {
         }
     }
 
-    function liveOnu(index) {
-        const row = (state.live?.onus ?? []).find(o => String(o.index) === String(index));
+    function liveOnu(oltId, index) {
+        const row = (state.live?.olts.find(l => l.oltId === oltId)?.onus ?? []).find(o => String(o.index) === String(index));
         return row ? { ...row, inPoll: true } : null;
     }
 
     assetPanel = createAssetPanel({
         panel: $('#ftth-detail'),
-        oltId,
-        canEdit: () => canEditHere(),
-        data: () => ({
-            assets: state.assets,
-            odps: state.model?.odps ?? [],
-            areas: state.mapData?.areas ?? [],
-            liveOnu,
-        }),
+        canEdit: (kind) => kind === 'customer' ? canEditClients() : canEditHere(),
+        data: (id) => {
+            const of = (rows) => (rows ?? []).filter(r => r.oltId === id);
+            return {
+                assets: { ...state.assets, otbs: of(state.assets.otbs), odcs: of(state.assets.odcs) },
+                odps: of(state.model?.odps), areas: of(state.mapData?.areas), liveOnu: (index) => liveOnu(id, index),
+            };
+        },
         map: {
             pick: startPick,
             cancelPick,
@@ -1216,7 +1254,8 @@ export function renderFtthMapPage({ appView, oltId }) {
         const base = config.basemaps.find(b => b.id === id) ?? config.basemaps[0];
         if (state.basemap?.id === base.id) return;
         if (state.baseLayer) map.removeLayer(state.baseLayer);
-        state.baseLayer = L.tileLayer(base.url, { attribution: base.attribution, maxZoom: base.maxZoom }).addTo(map);
+        state.baseLayer = baseLayer(L, base).addTo(map);
+        map.setMaxZoom(base.maxZoom);
         state.basemap = base;
         localStorage.setItem(BASEMAP_KEY, base.id);
         renderTab();
@@ -1226,6 +1265,15 @@ export function renderFtthMapPage({ appView, oltId }) {
     function nextBasemap() {
         const list = state.config.basemaps;
         setBasemap(list[(list.findIndex(b => b.id === state.basemap?.id) + 1) % list.length].id);
+    }
+
+    // The blue dot of the user; the position is not sent anywhere.
+    function showMe(center) {
+        state.me?.stop();
+        state.me = followMe(state.L, state.map, {
+            onError: (message) => toast({ title: 'Your position is not shown', message, tone: 'warning' }),
+            onFirst: () => { if (center) state.me.center(); }
+        });
     }
 
     function addControls(L, map) {
@@ -1252,13 +1300,7 @@ export function renderFtthMapPage({ appView, oltId }) {
                         else wrap.requestFullscreen?.().catch(() => toast({ title: 'Fullscreen is not available', tone: 'warning' }));
                     }
                     if (tool === 'me') {
-                        // Only pans the view; the position is not sent anywhere.
-                        if (!navigator.geolocation) { toast({ title: 'Location is not available in this browser', tone: 'warning' }); return; }
-                        navigator.geolocation.getCurrentPosition(
-                            (p) => map.flyTo([p.coords.latitude, p.coords.longitude], 17),
-                            () => toast({ title: 'Could not get your location', tone: 'warning' }),
-                            { enableHighAccuracy: true, timeout: 10000 }
-                        );
+                        if (!state.me?.center()) showMe(true);
                     }
                 });
                 return box;
@@ -1302,8 +1344,11 @@ export function renderFtthMapPage({ appView, oltId }) {
             state.loadError = err;
             toast({ title: 'Map could not be loaded', message: err.message, tone: 'danger' });
         }
+        const wanted = Number(params?.get('client')) || null;
         await reloadAll({ fit: true });
         if (state.destroyed) return;
+        if (state.map && worksOutside(store.currentUser)) showMe(false);
+        if (wanted && state.assets.customerById.has(wanted)) selectAsset('customer', wanted);
         const every = state.config?.liveRefreshMs || 30000;
         state.timer = setInterval(refreshLive, every);
     })();
@@ -1316,6 +1361,7 @@ export function renderFtthMapPage({ appView, oltId }) {
         state.destroyed = true;
         assetPanel?.close();
         clearInterval(state.timer);
+        state.me?.stop();
         clearTimeout(searchTimer);
         store.unsubscribe(onStore);
         document.removeEventListener('keydown', onKey);

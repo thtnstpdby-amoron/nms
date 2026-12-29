@@ -1,5 +1,5 @@
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { oltSsh, escapeHtml } from '../utils/oltSsh.js';
 import { createOnuConfigForm, needsReprovision } from '../components/onuConfigForm.js';
 import { mountOnuConfigLog } from '../components/configLog.js';
@@ -15,8 +15,8 @@ const SECTION_TITLES = {
 };
 
 export function renderOnuConfigPage({ appView, routerId: oltId, onuIndex }) {
-    if (!oltId || !onuIndex || !hasAdminPrivileges(store.currentUser)) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'ONU Configuration' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Changing ONU configuration requires administrator privileges.' })}</div></div>`;
+    if (!oltId || !onuIndex || !isSuperAdmin(store.currentUser)) {
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'ONU Configuration' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Changing ONU configuration is only for SA(HAL).' })}</div></div>`;
         return () => {};
     }
 

@@ -11,7 +11,7 @@ const router = express.Router();
 
 function requireActivityLogAccess(req, res, next) {
     if (canSeeActivityLog(req.session)) return next();
-    res.status(403).json({ error: 'Administrator permission is required.' });
+    res.status(403).json({ error: 'SA(HAL) permission is required.' });
 }
 
 router.get('/', requireApiAuth, requireActivityLogAccess, async (req, res) => {

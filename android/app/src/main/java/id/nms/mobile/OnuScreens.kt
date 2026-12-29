@@ -13,7 +13,8 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
     private var visibleRun = 0
 
     private val onu get() = live.onus[oltId]?.find { it.index == index }
-    private val zteAdmin get() = admin && live.olt(oltId)?.vendor == Roles.ZTE
+    private val client get() = onu?.json?.optJSONObject("customer")
+    private val zteAdmin get() = superAdmin && live.olt(oltId)?.vendor == Roles.ZTE
     private val linked get() = onu?.text("pppoeUsername") != null && onu?.text("pppoeRouterId") != null
     /** Not every role has access to router data. */
     private val seesTraffic get() = linked && Roles.canSeeRouters(role)
@@ -45,11 +46,10 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
         val one = arrayOf<Pair<String, Any?>>("onuIndex" to index)
         ui.menu(v, listOfNotNull(
             Item(tr("Open the web page"), R.drawable.ic_globe) { openWeb() }.takeIf { Roles.canOpenOnuWeb(role) },
-            Item(tr("Set the service plan"), R.drawable.ic_tag) { choosePlan(app, v, listOf(oltId to index), o.json.optJSONObject("servicePlan")?.optLong("id")) { refresh() } }.takeIf { Roles.canManagePlans(role) },
-            Item(tr("New job"), R.drawable.ic_list) { jobForm(app, null, oltId, o) }.takeIf { Roles.canAssignJobs(role) },
+            client?.let { c -> jobAction(app)?.let { job -> Item(job.label, R.drawable.ic_list) { jobForm(app, json("customerId" to c.optLong("id"), "customer" to c.optString("name"), "title" to if (o.status == "los") deviceLabel("los") else if (o.weak) deviceLabel("weak") else null)) } } },
             Item(tr("Choose the ODP"), R.drawable.ic_topology) { chooseOdp(v) }.takeIf { Roles.canEditTopology(role) },
-            Item(tr("Link a PPPoE account"), R.drawable.ic_link) { link(o) }.takeIf { admin },
-            Item(if (locked) tr("Unlock the customer") else tr("Lock the customer"), if (locked) R.drawable.ic_unlock else R.drawable.ic_lock) { app.push(isolateForm(app, oltId, o, account(), locked)) }.takeIf { admin && linked },
+            Item(tr("Link a PPPoE account"), R.drawable.ic_link) { link(o) }.takeIf { superAdmin },
+            Item(if (locked) tr("Unlock the customer") else tr("Lock the customer"), if (locked) R.drawable.ic_unlock else R.drawable.ic_lock) { app.push(isolateForm(app, oltId, o, account(), locked)) }.takeIf { superAdmin && linked },
             Item(tr("Edit configuration"), R.drawable.ic_edit) { app.push(ConfigScreen(app, oltId, index, o.name)) }.takeIf { zteAdmin },
             Item(tr("LAN ports"), R.drawable.ic_plug) { app.push(LanScreen(app, oltId, index)) }.takeIf { zteAdmin },
             Item(tr("Change history"), R.drawable.ic_history) { app.push(JobsScreen(app, oltId, index)) }.takeIf { zteAdmin },
@@ -120,11 +120,10 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
             drawTraffic()
         }
 
-        heading(tr("Signal history"), ui.chip(rangeLabel(range), true, chevron = true) { v -> ui.menu(v, listOf("1h", "6h", "24h", "7d", "30d").map { r -> Item(rangeLabel(r), selected = r == range) { range = r; history.load(); update() } }) })
+        heading(tr("Signal history"), ui.chip(rangeLabel(range), true, chevron = true) { v -> ui.menu(v, RANGES.map { r -> Item(rangeLabel(r), selected = r == range) { range = r; history.load(); update() } }) })
         val h = history.value
         if (h == null) add(history.placeholder()) else {
-            val points = h.optJSONObject("rx")?.optJSONArray("points").map { Point(timeOf(it.opt("t")), it.num("avg")) }
-            add(ui.surface(ui.chart(listOf(Line(tr("RX power"), colors.primary)), points, false) { Format.number(it, "dBm") }, 14))
+            add(signalChart(h))
             val events = h.optJSONObject("status")?.optJSONArray("events").map { it }.filter { !it.optBoolean("first") && it.str("previous") != it.str("status") }.takeLast(8).reversed()
             if (events.isNotEmpty()) add(group(events.map { e -> Row(statusLabel(e.optString("status")), listOfNotNull(Format.time(e.str("at")), e.str("reason")).joinToString(" · "), tone = colors.status(e.optString("status")), icon = if (e.optString("status") == "online") R.drawable.ic_check_circle else R.drawable.ic_alert_circle) }))
         }
@@ -134,14 +133,11 @@ class OnuScreen(app: MainActivity, private val oltId: String, private val index:
             tr("Last online") to o.text("lastOnline")?.let(Format::time), tr("Last offline") to o.text("lastOffline")?.let(Format::time), tr("Offline reason") to o.text("lastOfflineReason")))
         heading(tr("Place and service"))
         add(values("ODP" to (o.text("odpName") ?: tr("Not assigned")), tr("Area") to o.text("areaName"), tr("PPPoE account") to o.text("pppoeUsername"), tr("IP address") to o.text("arpIp")))
-        if (Roles.canSeePlans(role)) {
-            val plan = o.json.optJSONObject("servicePlan")
-            heading(tr("Service plan"))
-            add(values(tr("Plan") to (plan?.str("name") ?: tr("No plan")), tr("Price per month") to plan?.let { money(it.optDouble("price"), it.str("currency")) }, tr("Speed (down / up)") to plan?.let(::planSpeed)))
+        if (Roles.canSeeClients(role)) {
+            heading(tr("Client"))
+            add(client?.let { c -> group(listOf(Row(c.optString("name"), c.optString("code"), icon = R.drawable.ic_user) { app.push(ClientScreen(app, c.optLong("id"), c.optString("name"))) })) } ?: ui.text(tr("No client yet. Add one on the Clients page."), 14f, colors.muted))
         }
     }
-
-    private fun rangeLabel(r: String) = when (r) { "1h" -> tr("1 hour"); "6h" -> tr("6 hours"); "24h" -> tr("24 hours"); "7d" -> tr("7 days"); else -> tr("30 days") }
 
     private fun fact(icon: Int, label: String, value: String?, color: Int = colors.text): View =
         ui.surface(ui.row(ui.badge(icon, colors.primary, 36), ui.column(ui.text(label, 12f, colors.muted), ui.text(value ?: "–", 15f, color, bold = true), gap = 2), grow = setOf(1), gap = 10), 12)

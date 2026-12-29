@@ -1,13 +1,13 @@
 import { store } from '../core/store.js';
-import { hasAdminPrivileges } from '../utils/roles.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { mountConfigLogTable } from '../components/configLog.js';
 import { oltTabsHtml, oltContextLine } from '../core/shell.js';
 import { icon, pageHeader, emptyState } from '../utils/ui.js';
 
 // Configuration history (config jobs) of the whole OLT.
 export function renderOltConfigLogPage({ appView, routerId: oltId }) {
-    if (!oltId || !hasAdminPrivileges(store.currentUser)) {
-        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Configuration History' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Configuration history requires administrator privileges.' })}</div></div>`;
+    if (!oltId || !isSuperAdmin(store.currentUser)) {
+        appView.innerHTML = `<div class="page">${pageHeader({ title: 'Configuration History' })}<div class="card">${emptyState({ iconName: 'lock', title: 'Not available', desc: 'Configuration history is only for SA(HAL).' })}</div></div>`;
         return () => {};
     }
 

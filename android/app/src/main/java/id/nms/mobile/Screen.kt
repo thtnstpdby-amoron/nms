@@ -19,7 +19,7 @@ abstract class Screen(val app: MainActivity, val title: String) {
     protected val session get() = app.session!!
     protected val live get() = app.live!!
     protected val role get() = session.role
-    protected val admin get() = Roles.isAdmin(session.role)
+    protected val superAdmin get() = Roles.isSuperAdmin(session.role)
     val view: View by lazy { create() }
 
     open val subtitle: String get() = ""
@@ -32,6 +32,9 @@ abstract class Screen(val app: MainActivity, val title: String) {
     open val poll: Boolean get() = false
     /** Not visible any more. */
     open fun hidden() {}
+    /** The phone shows another app, or this one again. */
+    open fun paused() {}
+    open fun resumed() {}
 
     protected fun refreshAction() = Action(R.drawable.ic_refresh, tr("Refresh")) { refresh() }
 

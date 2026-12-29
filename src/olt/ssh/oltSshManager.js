@@ -6,7 +6,6 @@ const onuTemplates = require('./onuRegisterTemplates.js');
 const onuReboot = require('./onuReboot.js');
 const configStore = require('../oltConfigStore.js');
 const removedOnus = require('../removedOnus.js');
-const servicePlans = require('../../services/servicePlanService.js');
 const vlanService = require('../../services/vlanService.js');
 
 // One persistent session per OLT, created lazily and closed when idle.
@@ -512,11 +511,8 @@ async function executePlan(olt, plan, { actor = null } = {}) {
     // A confirmed removal leaves the ONU lists at once (see removedOnus.js);
     // any other confirmed change on the index means it exists again.
     if (outcome.status === 'success' || outcome.status === 'applied_unsaved') {
-        if (plan.kind === 'remove') {
-            removedOnus.mark(olt.id, plan.onuIndex);
-            await servicePlans.clearForOnu(olt.id, plan.onuIndex)
-                .catch(err => logger.error('BILLING', `Could not remove the service plan of ONU ${plan.onuIndex}: ${err.message}`));
-        } else removedOnus.clear(olt.id, plan.onuIndex);
+        if (plan.kind === 'remove') removedOnus.mark(olt.id, plan.onuIndex);
+        else removedOnus.clear(olt.id, plan.onuIndex);
     }
 
     return { ...outcome, log };
