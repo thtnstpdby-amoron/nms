@@ -15,3 +15,7 @@ npm-debug.log*
 .env.*
 src/data/
 backups/
+
+# Map files with the network of the owner (this repository is public)
+*.kmz
+*.kml

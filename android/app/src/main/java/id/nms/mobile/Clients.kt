@@ -319,8 +319,11 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
         fun v(key: String, other: String = "") = old.str(key) ?: other
         val none = Option("", tr("None"))
         val oldOdp = old.str("odpId")
-        fun odpsOn(olt: String) = listOf(none) + odps.filter { it.optString("oltId") == olt }.filter { it.str("splitterPorts") == null || it.optInt("usedPorts") < it.optInt("splitterPorts") || it.optString("id") == oldOdp }
-            .map { Option(it.optString("id"), it.optString("name"), listOfNotNull(it.str("area"), ports(it)).joinToString(" · ")) }
+        // ODPs of this OLT and those without an OLT yet, then those of the other OLTs.
+        fun oltsOf(o: JSONObject) = o.optJSONArray("oltIds").strings()
+        fun mine(o: JSONObject, olt: String) = oltsOf(o).let { it.isEmpty() || olt in it }
+        fun odpsOn(olt: String) = listOf(none) + odps.sortedBy { !mine(it, olt) }.filter { it.str("splitterPorts") == null || it.optInt("usedPorts") < it.optInt("splitterPorts") || it.optString("id") == oldOdp }
+            .map { Option(it.optString("id"), it.optString("name"), listOfNotNull(it.str("area"), ports(it), if (mine(it, olt)) null else networks.find { x -> x.optString("id") in oltsOf(it) }?.str("name")).joinToString(" · ")) }
         fun portsOf(odp: String): List<Option> {
             val o = odps.find { it.optString("id") == odp } ?: return listOf(none)
             val taken = o.optJSONArray("takenPorts").strings().toSet() - if (odp == oldOdp) setOf(v("odpPort")) else emptySet()

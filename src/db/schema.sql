@@ -616,41 +616,13 @@ CREATE INDEX IF NOT EXISTS idx_ftth_odcs_coords ON ftth_odcs (latitude, longitud
 ALTER TABLE odps ADD COLUMN IF NOT EXISTS odc_id INTEGER REFERENCES ftth_odcs (id) ON DELETE RESTRICT;
 CREATE INDEX IF NOT EXISTS idx_odps_odc_id ON odps (odc_id) WHERE odc_id IS NOT NULL;
 
--- odps has no olt_id (it is reached through olt_areas), so "the ODC belongs to
--- the same OLT as the ODP" needs a trigger. It only acts when odc_id is set,
--- which existing Topology code never does, so existing behaviour is unchanged.
-CREATE OR REPLACE FUNCTION ftth_check_odp_odc_olt() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    odp_olt TEXT;
-    odc_olt TEXT;
-BEGIN
-    IF NEW.odc_id IS NULL THEN
-        RETURN NEW;
-    END IF;
-    SELECT olt_id INTO odp_olt FROM olt_areas WHERE id = NEW.area_id;
-    SELECT olt_id INTO odc_olt FROM ftth_odcs WHERE id = NEW.odc_id;
-    IF odc_olt IS DISTINCT FROM odp_olt THEN
-        RAISE EXCEPTION 'ODC % belongs to OLT %, ODP area belongs to OLT %', NEW.odc_id, odc_olt, odp_olt
-            USING ERRCODE = '23514', CONSTRAINT = 'odps_odc_same_olt';
-    END IF;
-    RETURN NEW;
-END $$;
-CREATE OR REPLACE TRIGGER trg_odps_odc_same_olt
-    BEFORE INSERT OR UPDATE OF odc_id, area_id ON odps
-    FOR EACH ROW EXECUTE FUNCTION ftth_check_odp_odc_olt();
-
--- An ODC must not move to another OLT while ODPs hang off it.
-CREATE OR REPLACE FUNCTION ftth_check_odc_olt_change() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.olt_id IS DISTINCT FROM OLD.olt_id AND EXISTS (SELECT 1 FROM odps WHERE odc_id = OLD.id) THEN
-        RAISE EXCEPTION 'ODC % has ODPs attached; its OLT cannot change', OLD.id
-            USING ERRCODE = '23514', CONSTRAINT = 'ftth_odcs_olt_locked';
-    END IF;
-    RETURN NEW;
-END $$;
-CREATE OR REPLACE TRIGGER trg_ftth_odcs_olt_locked
-    BEFORE UPDATE OF olt_id ON ftth_odcs
-    FOR EACH ROW EXECUTE FUNCTION ftth_check_odc_olt_change();
+-- An ODC can feed ODPs of several OLTs, and an ODP can have clients of several
+-- OLTs: which OLT a box belongs to follows from the clients (see the end of
+-- this file). Databases made before 2026-12-30 still have the old rule.
+DROP TRIGGER IF EXISTS trg_odps_odc_same_olt ON odps;
+DROP TRIGGER IF EXISTS trg_ftth_odcs_olt_locked ON ftth_odcs;
+DROP FUNCTION IF EXISTS ftth_check_odp_odc_olt();
+DROP FUNCTION IF EXISTS ftth_check_odc_olt_change();
 
 -- ---------------------------------------------------------------- customers
 CREATE TABLE IF NOT EXISTS ftth_customers (
@@ -754,19 +726,11 @@ BEGIN
     END IF;
 END $$;
 
--- ---------------------------------------------------------------- customers: BEFORE (same OLT, no ODP conflict)
+-- ---------------------------------------------------------------- customers: BEFORE (no ODP conflict)
 CREATE OR REPLACE FUNCTION ftth_check_customer_odp() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-    odp_olt TEXT;
     onu_odp INTEGER;
 BEGIN
-    IF NEW.odp_id IS NOT NULL THEN
-        SELECT a.olt_id INTO odp_olt FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE o.id = NEW.odp_id;
-        IF odp_olt IS DISTINCT FROM NEW.olt_id THEN
-            RAISE EXCEPTION 'ODP % belongs to OLT %, customer to OLT %', NEW.odp_id, odp_olt, NEW.olt_id
-                USING ERRCODE = '23514', CONSTRAINT = 'ftth_customers_odp_same_olt';
-        END IF;
-    END IF;
     IF NEW.onu_index IS NOT NULL THEN
         -- FOR SHARE: a concurrent change of this ONU's ODP waits for us (and vice versa).
         SELECT odp_id INTO onu_odp FROM onus WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index FOR SHARE;
@@ -891,16 +855,14 @@ CREATE OR REPLACE TRIGGER trg_onus_ftth_capacity_upd
     FOR EACH ROW WHEN (NEW.odp_id IS NOT NULL AND NEW.odp_id IS DISTINCT FROM OLD.odp_id)
     EXECUTE FUNCTION ftth_check_onu_capacity();
 
--- ---------------------------------------------------------------- odps (existing table): splitter and area changes
+-- ---------------------------------------------------------------- odps (existing table): splitter changes
 -- Shrinking the splitter (or setting it for the first time) may not leave more
 -- slots in use than ports, nor a customer on a port that no longer exists.
--- Moving an ODP to another OLT's area is refused while customers are on it.
 -- Growing the splitter, keeping it, or setting it to NULL (unknown) is free.
 CREATE OR REPLACE FUNCTION ftth_check_odp_change() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     used     INTEGER;
     max_port INTEGER;
-    new_olt  TEXT;
 BEGIN
     IF NEW.splitter_ports IS NOT NULL AND (OLD.splitter_ports IS NULL OR NEW.splitter_ports < OLD.splitter_ports) THEN
         PERFORM ftth_require_read_committed();
@@ -915,17 +877,10 @@ BEGIN
                 USING ERRCODE = '23514', CONSTRAINT = 'odps_splitter_port_out_of_range';
         END IF;
     END IF;
-    IF NEW.area_id IS DISTINCT FROM OLD.area_id THEN
-        SELECT olt_id INTO new_olt FROM olt_areas WHERE id = NEW.area_id;
-        IF EXISTS (SELECT 1 FROM ftth_customers WHERE odp_id = NEW.id AND olt_id IS DISTINCT FROM new_olt) THEN
-            RAISE EXCEPTION 'ODP % has customers of another OLT; it cannot move to area %', NEW.id, NEW.area_id
-                USING ERRCODE = '23514', CONSTRAINT = 'ftth_customers_odp_same_olt';
-        END IF;
-    END IF;
     RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER trg_odps_ftth_change
-    BEFORE UPDATE OF splitter_ports, area_id ON odps
+    BEFORE UPDATE OF splitter_ports ON odps
     FOR EACH ROW EXECUTE FUNCTION ftth_check_odp_change();
 
 -- ---------------------------------------------------------------- OLT deletion guard (E2)
@@ -938,7 +893,9 @@ CREATE OR REPLACE FUNCTION ftth_olt_dependents(p_olt_id TEXT)
     UNION ALL
     SELECT 'odc', d.id, d.code, d.name FROM ftth_odcs d WHERE d.olt_id = p_olt_id
     UNION ALL
-    SELECT 'customer', c.id, c.customer_code, c.name FROM ftth_customers c WHERE c.olt_id = p_olt_id
+    SELECT 'customer', c.id, c.customer_code, c.name FROM ftth_customers c
+     WHERE c.olt_id = p_olt_id
+        OR c.odp_id IN (SELECT o.id FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE a.olt_id = p_olt_id)
     ORDER BY 1, 3
 $$;
 
@@ -1073,3 +1030,109 @@ UPDATE jobs SET assigned_name = NULL, assigned_to = NULL WHERE assigned_name IS 
 UPDATE jobs j SET customer_id = c.id, customer_name = c.name, olt_id = NULL, onu_index = NULL
   FROM ftth_customers c
  WHERE j.customer_id IS NULL AND j.onu_index IS NOT NULL AND c.olt_id = j.olt_id AND c.onu_index = j.onu_index;
+
+
+-- ============================================================
+-- Boxes without an OLT, and the other things along the cables (2026-12-30).
+--
+-- An area, OTB or ODC may have no OLT (olt_id NULL): it was imported from a map
+-- file, or added without choosing one. Which OLTs a box serves is worked out:
+--   ODP  the OLT of its area (if any) + the OLTs of its clients and ONUs
+--   ODC  its own OLT (if any) + those of its ODPs
+--   OTB  its own OLT (if any) + those of its ODCs
+-- So a box can belong to no OLT yet, to one, or to several.
+-- ============================================================
+BEGIN;
+
+ALTER TABLE olt_areas ALTER COLUMN olt_id DROP NOT NULL;
+ALTER TABLE olt_areas ADD COLUMN IF NOT EXISTS code TEXT;          -- short name, e.g. GLK
+CREATE UNIQUE INDEX IF NOT EXISTS uq_olt_areas_free_name ON olt_areas (lower(name)) WHERE olt_id IS NULL;
+
+ALTER TABLE ftth_otbs ALTER COLUMN olt_id DROP NOT NULL;
+ALTER TABLE ftth_otbs ADD COLUMN IF NOT EXISTS area_id INTEGER REFERENCES olt_areas (id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_otbs_free_code ON ftth_otbs (lower(code)) WHERE olt_id IS NULL;
+ALTER TABLE ftth_odcs ALTER COLUMN olt_id DROP NOT NULL;
+ALTER TABLE ftth_odcs ADD COLUMN IF NOT EXISTS area_id INTEGER REFERENCES olt_areas (id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_odcs_free_code ON ftth_odcs (lower(code)) WHERE olt_id IS NULL;
+
+-- An ODPD is the box between the server and the ODCs: the same place in the
+-- network as an OTB, so it is one, with its own type.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ftth_otbs_otb_type_check' AND pg_get_constraintdef(oid) LIKE '%odpd%') THEN
+        ALTER TABLE ftth_otbs DROP CONSTRAINT IF EXISTS ftth_otbs_otb_type_check;
+        ALTER TABLE ftth_otbs ADD CONSTRAINT ftth_otbs_otb_type_check
+            CHECK (otb_type IS NULL OR otb_type IN ('odpd', 'rack_mount', 'wall_mount', 'pole_mount', 'outdoor_cabinet', 'joint_closure', 'other'));
+    END IF;
+    -- The link ODC -> OTB no longer includes the OLT.
+    IF (SELECT array_length(conkey, 1) FROM pg_constraint WHERE conname = 'ftth_odcs_otb_fkey') = 2 THEN
+        ALTER TABLE ftth_odcs DROP CONSTRAINT ftth_odcs_otb_fkey;
+        ALTER TABLE ftth_odcs ADD CONSTRAINT ftth_odcs_otb_fkey FOREIGN KEY (otb_id) REFERENCES ftth_otbs (id) ON DELETE RESTRICT;
+    END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION ftth_odp_olts(p_odp_id INTEGER) RETURNS TEXT[] LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(array_agg(x.olt_id ORDER BY x.olt_id), '{}') FROM (
+        SELECT a.olt_id FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE o.id = p_odp_id AND a.olt_id IS NOT NULL
+        UNION SELECT c.olt_id FROM ftth_customers c WHERE c.odp_id = p_odp_id
+        UNION SELECT u.olt_id FROM onus u WHERE u.odp_id = p_odp_id) x
+$$;
+CREATE OR REPLACE FUNCTION ftth_odc_olts(p_odc_id INTEGER) RETURNS TEXT[] LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(array_agg(x.olt_id ORDER BY x.olt_id), '{}') FROM (
+        SELECT d.olt_id FROM ftth_odcs d WHERE d.id = p_odc_id AND d.olt_id IS NOT NULL
+        UNION SELECT unnest(ftth_odp_olts(o.id)) FROM odps o WHERE o.odc_id = p_odc_id) x
+$$;
+CREATE OR REPLACE FUNCTION ftth_otb_olts(p_otb_id INTEGER) RETURNS TEXT[] LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(array_agg(x.olt_id ORDER BY x.olt_id), '{}') FROM (
+        SELECT t.olt_id FROM ftth_otbs t WHERE t.id = p_otb_id AND t.olt_id IS NOT NULL
+        UNION SELECT unnest(ftth_odc_olts(d.id)) FROM ftth_odcs d WHERE d.otb_id = p_otb_id) x
+$$;
+
+-- Poles, closures, servers (POP), cable slack and anything else with a position.
+CREATE TABLE IF NOT EXISTS ftth_points (
+    id          SERIAL PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('closure', 'pole', 'pop', 'slack', 'other')),
+    name        TEXT NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 128),
+    type_label  TEXT CHECK (type_label IS NULL OR length(type_label) <= 64),      -- what an "other" is called
+    area_id     INTEGER REFERENCES olt_areas (id) ON DELETE SET NULL,
+    latitude    DOUBLE PRECISION NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+    longitude   DOUBLE PRECISION NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+    notes       TEXT CHECK (notes IS NULL OR length(notes) <= 4000),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ftth_points_kind ON ftth_points (kind, lower(name));
+
+-- Cables: the drawn line, and the boxes at both ends when they are known.
+CREATE TABLE IF NOT EXISTS ftth_cables (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 128),
+    cable_type  TEXT CHECK (cable_type IS NULL OR length(cable_type) <= 64),      -- e.g. NANOTUBE 4C
+    core_count  INTEGER CHECK (core_count IS NULL OR core_count BETWEEN 1 AND 1000),
+    path        JSONB NOT NULL CHECK (jsonb_typeof(path) = 'array'),              -- [[latitude, longitude], ...]
+    length_m    INTEGER NOT NULL CHECK (length_m >= 0),                           -- along the line on the map
+    from_kind   TEXT CHECK (from_kind IS NULL OR from_kind IN ('otb', 'odc', 'odp', 'point')),
+    from_id     INTEGER,
+    to_kind     TEXT CHECK (to_kind IS NULL OR to_kind IN ('otb', 'odc', 'odp', 'point')),
+    to_id       INTEGER,
+    notes       TEXT CHECK (notes IS NULL OR length(notes) <= 4000),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ftth_cables_ends CHECK ((from_kind IS NULL) = (from_id IS NULL) AND (to_kind IS NULL) = (to_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_ftth_cables_from ON ftth_cables (from_kind, from_id);
+CREATE INDEX IF NOT EXISTS idx_ftth_cables_to   ON ftth_cables (to_kind, to_id);
+
+-- A deleted box leaves the cable, without that end.
+CREATE OR REPLACE FUNCTION ftth_release_cables() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE ftth_cables SET from_kind = NULL, from_id = NULL WHERE from_kind = TG_ARGV[0] AND from_id = OLD.id;
+    UPDATE ftth_cables SET to_kind = NULL, to_id = NULL WHERE to_kind = TG_ARGV[0] AND to_id = OLD.id;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_cables_otb   AFTER DELETE ON ftth_otbs   FOR EACH ROW EXECUTE FUNCTION ftth_release_cables('otb');
+CREATE OR REPLACE TRIGGER trg_ftth_cables_odc   AFTER DELETE ON ftth_odcs   FOR EACH ROW EXECUTE FUNCTION ftth_release_cables('odc');
+CREATE OR REPLACE TRIGGER trg_ftth_cables_odp   AFTER DELETE ON odps        FOR EACH ROW EXECUTE FUNCTION ftth_release_cables('odp');
+CREATE OR REPLACE TRIGGER trg_ftth_cables_point AFTER DELETE ON ftth_points FOR EACH ROW EXECUTE FUNCTION ftth_release_cables('point');
+
+COMMIT;

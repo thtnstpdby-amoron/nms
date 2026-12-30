@@ -20,24 +20,26 @@ import {
     HEALTH, HEALTH_ORDER, buildNetworkModel, onuKey, search, visibleOdps, matchesFilter, DEFAULT_LAYERS,
     coordState, utilizationTone, formatDbm, distanceMeters, onuLabel, editAllowed, customerEditAllowed
 } from '../components/ftth/ftthModel.js';
-import { odpMarkerHtml, clusterHtml, HEALTH_DOT, otbMarkerHtml, odcMarkerHtml, customerMarkerHtml, candidateMarkerHtml } from '../components/ftth/ftthIcons.js';
+import { odpMarkerHtml, clusterHtml, HEALTH_DOT, otbMarkerHtml, odcMarkerHtml, customerMarkerHtml, candidateMarkerHtml, pointMarkerHtml } from '../components/ftth/ftthIcons.js';
 import {
     buildAssetModel, searchAssets, visibleAssets, DEFAULT_ASSET_LAYERS, SERVICE_STATUS, INSTALLATION_STATUS, ASSET_STATUS,
-    formatDistance, radiusLabel
+    formatDistance, radiusLabel, otbLabel, POINT_KINDS, pointLabel, SMALL_POINTS
 } from '../components/ftth/ftthAssetModel.js';
 import { createAssetPanel } from '../components/ftth/ftthAssetPanel.js';
 import { traceSegments, locatedHops, hopTitle, HOP_LABEL, EXPORT_KINDS, exportUrl, downloadName, exportItemState } from '../components/ftth/ftthTraceModel.js';
 import { openImportDialog } from '../components/ftth/ftthImportDialog.js';
+import { openMapFileDialog } from '../components/ftth/mapFileDialog.js';
 import '../../css/components/ftth-map.css';
 
 const LAYERS_KEY = 'ftth.layers.v1';
 const BASEMAP_KEY = 'ftth.basemap.v1';
 const SIDEBAR_KEY = 'ftth.sidebarCollapsed';
 const LABEL_MIN_ZOOM = 16;
+const SMALL_MIN_ZOOM = 16;                              // poles and cable slack, only this close
 const WORLD_VIEW = { center: [-2.5, 118], zoom: 5 };   // Indonesia; used only when no ODP has coordinates
 const BIG_GROUP = 150;                                 // service groups start collapsed above this many rows
 const CUSTOMER_LIST_MAX = 300;                         // rows drawn in the Customers tab before asking to search
-const ASSET_KINDS = new Set(['otb', 'odc', 'customer']);
+const ASSET_KINDS = new Set(['otb', 'odc', 'customer', 'point', 'cable']);
 
 async function getJson(url, options = {}) {
     const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
@@ -166,7 +168,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     async function loadMapData() {
         if (!oltId) { state.mapData = await getJson('/api/ftth/map'); return; }
         const { olt, ...one } = await getJson(`/api/ftth/olts/${encodeURIComponent(oltId)}/map`);
-        for (const key of ['areas', 'odps', 'links', 'otbs', 'odcs', 'customers']) one[key] = (one[key] ?? []).map(r => ({ oltId, ...r }));
+        for (const key of ['links', 'customers']) one[key] = (one[key] ?? []).map(r => ({ oltId, ...r }));
         state.mapData = { ...one, olts: [olt] };
     }
     async function loadLive() {
@@ -302,7 +304,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
 
     function networkTabHtml() {
         const m = state.model;
-        const filters = [['all', 'All'], ['down', 'With down ONUs'], ['full', 'Full'], ['nocoords', 'No location']];
+        const filters = [['all', 'All'], ['down', 'With down ONUs'], ['full', 'Full'], ['nocoords', 'No location'], ...(m.odps.some(o => !o.oltIds.length) ? [['noolt', 'No OLT yet']] : [])];
         const byArea = new Map();
         for (const odp of m.odps) {
             if (!matchesFilter(odp, state.filter)) continue;
@@ -337,7 +339,15 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         }
         const sub = kind === 'otb'
             ? `${esc(x.name)} · ${x.odcCount ?? 0} ODC${x.coreCapacity ? ` · ${x.coresUsed ?? '?'}/${x.coreCapacity} cores` : ''}`
-            : `${esc(x.name)}${x.otbCode ? ` · OTB ${esc(x.otbCode)}` : ''}`;
+            : `${esc(x.name)}${x.otbCode ? ` · ${esc(x.otbCode)}` : ''}`;
+        if (kind === 'point' || kind === 'cable') {
+            const text = kind === 'point' ? [pointLabel(x), x.areaName] : [x.cableType, formatDistance(x.lengthM)];
+            return `
+                <button type="button" class="ftth-row${sel ? ' is-selected' : ''}" data-asset="${kind}:${x.id}">
+                    <span class="ftth-row-icon is-empty">${icon(kind === 'cable' ? 'link' : 'mapPin', { size: 14 })}</span>
+                    <span class="ftth-row-main"><span class="ftth-row-title">${esc(x.name)}</span><span class="ftth-row-sub">${esc(text.filter(Boolean).join(' · '))}</span></span>
+                </button>`;
+        }
         const end = kind === 'odc'
             ? `<span class="ftth-row-cap">${x.capacityPorts ? `${x.stats.odpCount}/${x.capacityPorts}` : `${x.stats.odpCount}/—`}</span><span class="ftth-row-sub">ODPs</span>`
             : statusBadge(ASSET_STATUS[x.status], x.status);
@@ -363,10 +373,13 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         return `
             <div class="ftth-section-title">ODC <span class="ftth-count">${a.odcs.length}</span>${addBtn('odc', 'Add')}</div>
             ${a.odcs.length ? a.odcs.map(x => assetRowHtml('odc', x)).join('') : '<div class="ftth-empty-list">No ODC recorded yet.</div>'}
-            <div class="ftth-section-title">OTB <span class="ftth-count">${a.otbs.length}</span>${addBtn('otb', 'Add')}</div>
+            <div class="ftth-section-title">OTB · ODPD <span class="ftth-count">${a.otbs.length}</span>${addBtn('otb', 'Add')}</div>
             ${a.otbs.length ? a.otbs.map(x => assetRowHtml('otb', x)).join('') : '<div class="ftth-empty-list">No OTB recorded yet.</div>'}
-            <div class="ftth-section-title is-muted">Poles · Cables</div>
-            <div class="ftth-empty-list">Not available yet.</div>`;
+            <div class="ftth-section-title">Closures · Poles · Cables${addBtn('point', 'Add')}</div>
+            ${[...Object.entries(POINT_KINDS).map(([kind, m]) => ['point', m.many, a.points.filter(p => p.kind === kind)]), ['cable', 'Cables', a.cables]]
+                .filter(([, , list]) => list.length)
+                .map(([kind, title, list]) => groupHtml(`items:${title}`, title, list.length, () => list.map(x => assetRowHtml(kind, x)).join(''), { defaultOpen: false })).join('')
+                || '<div class="ftth-empty-list">None recorded yet.</div>'}`;
     }
 
     function customersTabHtml() {
@@ -449,11 +462,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             ${state.assets.installed ? row('otb', 'OTB', 'Drawn when a location is set', { checked: L.otb }) : row('', 'OTB', 'Not enabled on this server', { disabled: true })}
             ${state.assets.installed ? row('odc', 'ODC', 'Drawn when a location is set', { checked: L.odc }) : row('', 'ODC', 'Not enabled on this server', { disabled: true })}
             ${state.assets.installed ? row('customer', 'Clients', 'Drawn when a location is set; colour = service status', { checked: L.customer }) : row('', 'Clients', 'Not enabled on this server', { disabled: true })}
-            ${row('', 'Poles', 'Not available yet', { disabled: true })}
-            <div class="ftth-section-title">Cables</div>
-            ${row('', 'Feeder', 'Not available yet', { disabled: true })}
-            ${row('', 'Distribution', 'Not available yet', { disabled: true })}
-            ${row('', 'Drop', 'Not available yet', { disabled: true })}
+            ${state.assets.installed ? Object.entries(POINT_KINDS).map(([k, m]) => row(k, m.many, SMALL_POINTS.has(k) ? 'Shown when you zoom in' : '', { checked: L[k] })).join('') + row('cable', 'Cables', 'The recorded route; thicker = more cores', { checked: L.cable }) : ''}
             <div class="ftth-section-title">Display</div>
             ${row('labels', 'Labels', `Names at zoom ${LABEL_MIN_ZOOM} and closer`, { checked: L.labels })}
             ${row('cluster', 'Group nearby markers', 'Clusters ODPs when zoomed out', { checked: L.cluster })}
@@ -475,6 +484,10 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                     <div><span class="ftth-legend-shape is-odp"></span>ODP</div>
                     <div><span class="ftth-legend-shape is-odc"></span>ODC</div>
                     <div><span class="ftth-legend-shape is-otb"></span>OTB</div>
+                    <div><span class="ftth-legend-shape is-closure"></span>Closure</div>
+                    <div><span class="ftth-legend-shape is-pop"></span>Server (POP)</div>
+                    <div><span class="ftth-legend-shape is-pole"></span>Pole or cable slack</div>
+                    <div><span class="ftth-legend-line is-cable"></span>Cable</div>
                     <div><span class="ftth-legend-shape is-customer"></span>Client (colour = service status)</div>
                     <div><span class="ftth-legend-line"></span>Nearest-ODP search: straight-line distance, not a cable</div>
                 </div>` : ''}
@@ -562,14 +575,51 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             layer.addLayer(m);
         };
         for (const x of va.odcs) addAsset('odc', x, odcMarkerHtml, x.code, `<strong>ODC ${esc(x.code)}</strong><br>${esc(x.name)} · ${x.capacityPorts ? `${x.stats.odpCount}/${x.capacityPorts} outputs` : `${x.stats.odpCount} ODP(s)`}`, 28);
-        for (const x of va.otbs) addAsset('otb', x, otbMarkerHtml, x.code, `<strong>OTB ${esc(x.code)}</strong><br>${esc(x.name)}`, 28);
+        for (const x of va.otbs) addAsset('otb', x, otbMarkerHtml, x.code, `<strong>${otbLabel(x)} ${esc(x.code)}</strong><br>${esc(x.name)}`, 28);
         for (const x of va.customers) {
             addAsset('customer', x, customerMarkerHtml, x.customerCode,
                 `<strong>${esc(x.customerCode)}</strong> · ${esc(x.name)}<br>${x.odpName ? `ODP ${esc(x.odpName)}${x.odpPort ? `:${esc(x.odpPort)}` : ''}` : 'No ODP yet'} · ${esc(SERVICE_STATUS[x.serviceStatus]?.label ?? x.serviceStatus)}`, 22);
         }
+        for (const x of va.points) if (!SMALL_POINTS.has(x.kind)) addAsset('point', x, pointMarkerHtml, x.name, `<strong>${esc(x.name)}</strong><br>${esc(pointLabel(x))}`, 24);
         layer.addTo(map);
         state.markerLayer = layer;
+        renderCables(va.cables);
+        state.smallPoints = va.points.filter(p => SMALL_POINTS.has(p.kind));
+        renderSmall();
         updateLabelClass();
+    }
+
+    const isSelected = (kind, id) => state.selected?.kind === kind && state.selected.id === id;
+
+    function renderCables(cables) {
+        const { L, map } = state;
+        if (state.cableLayer) map.removeLayer(state.cableLayer);
+        state.cableLayer = L.layerGroup();
+        for (const c of cables) {
+            const selected = isSelected('cable', c.id);
+            const line = L.polyline(c.path, { className: `ftth-cable${selected ? ' is-selected' : ''}`, weight: (c.coreCount >= 24 ? 4.5 : c.coreCount >= 12 ? 3.5 : 2.5) + (selected ? 2 : 0) });
+            line.bindTooltip(`<strong>${esc(c.name)}</strong><br>${esc([c.cableType, formatDistance(c.lengthM)].filter(Boolean).join(' · '))}`, { sticky: true });
+            line.on('click', () => { if (!state.pick) selectAsset('cable', c.id, { fly: false }); });
+            state.cableLayer.addLayer(line);
+        }
+        state.cableLayer.addTo(map);
+    }
+
+    // Poles and slack: many and small. Only those in view, and only close by.
+    function renderSmall() {
+        const { L, map } = state;
+        if (!L || !map) return;
+        if (state.smallLayer) map.removeLayer(state.smallLayer);
+        state.smallLayer = null;
+        const near = map.getZoom() >= SMALL_MIN_ZOOM;
+        const view = near ? map.getBounds().pad(0.3) : null;
+        const list = (state.smallPoints ?? []).filter(p => isSelected('point', p.id) || view?.contains([p.latitude, p.longitude]));
+        if (!list.length) return;
+        state.smallLayer = L.layerGroup(list.map(p => L.marker([p.latitude, p.longitude], {
+            icon: L.divIcon({ html: pointMarkerHtml(p, { selected: isSelected('point', p.id) }), className: 'ftth-marker-wrap', iconSize: [16, 16], iconAnchor: [8, 8] }),
+            title: p.name, zIndexOffset: -200
+        }).bindTooltip(`<strong>${esc(p.name)}</strong><br>${esc(pointLabel(p))}`, { direction: 'top', offset: [0, -8] })
+            .on('click', () => { if (!state.pick) selectAsset('point', p.id, { fly: false }); }))).addTo(map);
     }
 
     function updateLabelClass() {
@@ -581,7 +631,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         const { L, map, model } = state;
         if (!L || !map || !model) return;
         const a = state.assets;
-        const pts = [...model.odps, ...a.otbs, ...a.odcs, ...a.customers].filter(o => o.hasCoords).map(o => [o.latitude, o.longitude]);
+        const pts = [...model.odps, ...a.otbs, ...a.odcs, ...a.customers, ...a.points].filter(o => o.hasCoords).map(o => [o.latitude, o.longitude]);
         if (!pts.length) { map.setView(WORLD_VIEW.center, WORLD_VIEW.zoom); return; }
         if (pts.length === 1) { map.setView(pts[0], 17); return; }
         map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 17 });
@@ -616,7 +666,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     function renderEmpty() {
         const el = $('#ftth-empty');
         const s = state.model?.summary;
-        const assetsOnMap = [...state.assets.otbs, ...state.assets.odcs, ...state.assets.customers].some(x => x.hasCoords);
+        const assetsOnMap = [...state.assets.otbs, ...state.assets.odcs, ...state.assets.customers, ...state.assets.points].some(x => x.hasCoords);
         if (!s || s.odpWithCoords > 0 || assetsOnMap) { el.hidden = true; return; }
         el.hidden = false;
         el.innerHTML = `
@@ -662,7 +712,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                     ? `<button type="button" class="btn btn-sm" data-act="move" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Move marker</button>`
                     : `<button type="button" class="btn btn-sm btn-primary" data-act="place" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Set location</button>`}
                 <button type="button" class="btn btn-sm" data-act="edit-odp" ${editing ? 'disabled' : ''}>${icon('edit', { size: 14 })}Edit ODP</button>
-                <a class="btn btn-sm" href="#/olt/${encodeURIComponent(odp.oltId)}/topology">${icon('topology', { size: 14 })}Open in Topology</a>
+                ${odp.oltIds.length ? `<a class="btn btn-sm" href="#/olt/${encodeURIComponent(odp.oltIds[0])}/topology">${icon('topology', { size: 14 })}Open in Topology</a>` : ''}
             </div>` : '';
         const loc = odp.coordState === 'ok'
             ? `${fmtCoord(odp.latitude)}, ${fmtCoord(odp.longitude)}`
@@ -675,6 +725,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             </div>
             ${odp.description ? `<p class="ftth-detail-desc">${esc(odp.description)}</p>` : ''}
             <dl class="ftth-kv">
+                ${byOlt ? `<dt>OLT</dt><dd>${odp.oltIds.length ? esc(odp.oltIds.map(oltName).join(', ')) : '<span class="text-muted">None yet. The first client on it decides.</span>'}</dd>` : ''}
                 <dt>Location</dt><dd>${loc}</dd>
                 <dt>Splitter</dt><dd>${odp.splitterPorts ? `1:${odp.splitterPorts}` : '<span class="text-muted">Not recorded</span>'}</dd>
                 ${state.assets.installed ? `<dt>ODC</dt><dd>${odcLink(odp.odcId)}</dd>` : ''}
@@ -693,6 +744,13 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             ${customersOfOdpHtml(odp)}
             <div class="ftth-section-title">ONUs <span class="ftth-count">${odp.onus.length}</span></div>
             <div class="ftth-detail-list">${onuListHtml(odp)}</div>`;
+    }
+
+    const oltName = (id) => state.model?.olts.find(o => o.id === id)?.name ?? (id == null ? null : 'other OLT');
+    function boxName(kind, id) {
+        if (kind === 'odp') return findOdp(id)?.name ?? 'ODP';
+        const x = { otb: state.assets.otbById, odc: state.assets.odcById, point: state.assets.pointById }[kind]?.get(id);
+        return x?.code ?? x?.name ?? 'Unknown';
     }
 
     function odcLink(odcId) {
@@ -756,14 +814,13 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
 
     function selectAsset(kind, id, { fly = true } = {}) {
         state.selected = { kind, id };
-        const list = kind === 'otb' ? state.assets.otbs : kind === 'odc' ? state.assets.odcs : state.assets.customers;
-        const x = list.find(a => a.id === id);
+        const x = state.assets[`${kind}ById`].get(id);
         renderTab();
         renderMarkers();
         assetPanel.showDetail(kind, id);
         if (fly && x?.hasCoords && state.map) {
             state.map.flyTo([x.latitude, x.longitude], Math.max(state.map.getZoom(), 18), { duration: 0.6 });
-        }
+        } else if (fly && x?.path && state.map) state.map.fitBounds(x.path, { padding: [60, 60], maxZoom: 18 });
         if (window.matchMedia('(max-width: 899px)').matches) page.classList.add('sidebar-collapsed');
     }
 
@@ -887,8 +944,10 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             ? item('customer', 'user', 'Add client', 'With Find nearest ODP')
               + item('odp', 'pin', 'Add ODP', 'Stored in Topology')
               + item('odc', 'archive', 'Add ODC', 'Distribution cabinet')
-              + item('otb', 'server', 'Add OTB', 'Termination box')
+              + item('otb', 'server', 'Add OTB or ODPD', 'Between the OLT and the ODCs')
+              + item('point', 'mapPin', 'Add closure, pole, server…', 'Other things on the map')
               + '<div class="menu-sep"></div>'
+              + item('mapfile', 'upload', 'Import map file (KMZ)', 'From Google Earth: ODP, ODC, poles, cables')
               + item('import', 'upload', 'Import CSV', 'Many records at once, with preview')
             : item('odp', 'pin', 'Add ODP', 'Stored in Topology')
               + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">OTB, ODC and clients are not enabled on this server yet.</div>';
@@ -914,8 +973,13 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         addDropdown?.close();
         const own = kind === 'customer' || kind === 'import';
         if (!canEditHere() && !(own && canEditClients())) return;
-        const olt = await chooseOlt(kind === 'import' ? 'Import CSV' : `Add ${kind === 'customer' ? 'client' : kind.toUpperCase()}`);
-        if (!olt || state.destroyed) return;
+        if (kind === 'mapfile') {
+            openMapFileDialog({ onImported: () => { if (!state.destroyed) reloadAll({ fit: true }); } });
+            return;
+        }
+        // Only a client (and a CSV file) needs an OLT; the boxes follow the clients.
+        const olt = own ? await chooseOlt(kind === 'import' ? 'Import CSV' : 'Add client') : null;
+        if ((own && !olt) || state.destroyed) return;
         if (kind === 'import') {
             openImportDialog({
                 oltId: olt.id, oltName: olt.name ?? 'this network', ...(canEditHere() ? {} : { kinds: ['customer'] }),
@@ -926,9 +990,10 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         state.selected = null;
         renderTab();
         renderMarkers();
-        if (kind === 'otb') assetPanel.openOtb(null, olt.id);
-        else if (kind === 'odc') assetPanel.openOdc(null, olt.id);
-        else if (kind === 'odp') assetPanel.openOdp(null, olt.id);
+        if (kind === 'otb') assetPanel.openOtb();
+        else if (kind === 'odc') assetPanel.openOdc();
+        else if (kind === 'odp') assetPanel.openOdp();
+        else if (kind === 'point') assetPanel.openPoint();
         else if (kind === 'customer') assetPanel.openCustomer(null, olt.id);
         if (window.matchMedia('(max-width: 899px)').matches) page.classList.add('sidebar-collapsed');
     }
@@ -1124,13 +1189,11 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     assetPanel = createAssetPanel({
         panel: $('#ftth-detail'),
         canEdit: (kind) => kind === 'customer' ? canEditClients() : canEditHere(),
-        data: (id) => {
-            const of = (rows) => (rows ?? []).filter(r => r.oltId === id);
-            return {
-                assets: { ...state.assets, otbs: of(state.assets.otbs), odcs: of(state.assets.odcs) },
-                odps: of(state.model?.odps), areas: of(state.mapData?.areas), liveOnu: (index) => liveOnu(id, index),
-            };
-        },
+        data: (id) => ({
+            assets: state.assets, odps: state.model?.odps ?? [], areas: state.mapData?.areas ?? [], olts: state.model?.olts ?? [],
+            liveOnu: (index) => liveOnu(id, index),
+        }),
+        oltName, boxName,
         map: {
             pick: startPick,
             cancelPick,
@@ -1325,6 +1388,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                 .setView(WORLD_VIEW.center, WORLD_VIEW.zoom);
             addControls(L, map);
             map.on('zoomend', updateLabelClass);
+            map.on('moveend', renderSmall);
             map.on('click', async (e) => {
                 if (state.pick) {
                     const { cb } = state.pick;

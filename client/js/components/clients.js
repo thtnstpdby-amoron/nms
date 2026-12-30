@@ -127,7 +127,10 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
         function fillNetwork() {
             const olt = f('oltId').value;
             const full = (o) => o.splitterPorts != null && o.usedPorts >= o.splitterPorts && o.id !== c.odpId;
-            const areas = groupBy(choices.odps.filter(o => o.oltId === olt), o => o.area);
+            // ODPs of this OLT and those without one yet, then those of the other OLTs.
+            const mine = (o) => !o.oltIds.length || o.oltIds.includes(olt);
+            const netName = (id) => choices.networks.find(n => n.id === id)?.name ?? 'other network';
+            const areas = groupBy([...choices.odps].sort((a, b) => mine(b) - mine(a)), o => (mine(o) ? o.area : `${o.area} — ${netName(o.oltIds[0])}`));
             f('odpId').innerHTML = option('', 'Not chosen', !c.odpId) + [...areas].map(([area, list]) => `<optgroup label="${esc(area)}">${list.map(o => option(o.id, `${o.name} — ${o.usedPorts}/${o.splitterPorts ?? '?'}${full(o) ? ' (full)' : ''}`, o.id === c.odpId, full(o))).join('')}</optgroup>`).join('');
             f('onuIndex').innerHTML = option('', 'No device yet', !c.onuIndex) + (c.onuIndex ? option(c.onuIndex, `${c.onuSerialSnapshot ?? c.onuIndex} (this client's device)`, true) : '')
                 + choices.devices.filter(d => d.oltId === olt).map(d => option(d.index, [d.name, d.serial].filter(Boolean).join(' · ') || d.index, false)).join('');

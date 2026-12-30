@@ -68,10 +68,11 @@ export function derivedOdpTone(counts) {
 
 const emptyCounts = () => ({ total: 0, online: 0, down: 0, warning: 0, unknown: 0 });
 
-export function buildModel(map, live) {
+// keyOf: what makes an ONU unique (its index, or index and OLT for several OLTs).
+export function buildModel(map, live, keyOf = (o) => String(o.index)) {
     const liveOnus = Array.isArray(live?.onus) ? live.onus : [];
     const fresh = !!live?.link?.fresh;
-    const byIndex = new Map(liveOnus.map(o => [String(o.index), o]));
+    const byIndex = new Map(liveOnus.map(o => [keyOf(o), o]));
 
     const odps = (map?.odps ?? []).map(o => ({ ...o, onus: [], counts: emptyCounts() }));
     const odpById = new Map(odps.map(o => [o.id, o]));
@@ -81,13 +82,14 @@ export function buildModel(map, live) {
         const odp = odpById.get(link.odpId);
         if (!odp) continue;
         const index = String(link.onuIndex);
-        linkedIndexes.add(index);
-        const row = byIndex.get(index);
+        const key = keyOf({ oltId: link.oltId, index });
+        linkedIndexes.add(key);
+        const row = byIndex.get(key);
         // Linked in the database but not in the latest poll (removed from the
         // OLT, or the OLT is not polled): shown, but its state is unknown.
         const onu = row
             ? { ...row, odpId: odp.id, inPoll: true }
-            : { index, name: null, serial: null, ponLabel: null, status: 'unknown', health: 'unknown', rxPowerDbm: null, odpId: odp.id, inPoll: false };
+            : { oltId: link.oltId, index, name: null, serial: null, ponLabel: null, status: 'unknown', health: 'unknown', rxPowerDbm: null, odpId: odp.id, inPoll: false };
         odp.onus.push(onu);
         odp.counts.total++;
         odp.counts[onu.health in odp.counts ? onu.health : 'unknown']++;
@@ -104,7 +106,7 @@ export function buildModel(map, live) {
     }
 
     const unlinkedOnus = liveOnus
-        .filter(o => !linkedIndexes.has(String(o.index)))
+        .filter(o => !linkedIndexes.has(keyOf(o)))
         .map(o => ({ ...o, odpId: null, inPoll: true }))
         .sort((a, b) => String(a.index).localeCompare(String(b.index), undefined, { numeric: true }));
 
@@ -148,32 +150,32 @@ function summarize(odps, liveOnus, unlinkedOnus) {
 }
 
 // The networks of several OLTs as one model. map: { olts, areas, odps, links }
-// with an oltId in every row; live: { olts: [{ oltId, link, onus }] }.
+// with an oltId in every link; live: { olts: [{ oltId, link, onus }] }.
 // ONU numbers repeat between OLTs, so an ONU is found by its key.
+// An ODP can serve no OLT yet, one, or several (oltIds): its clients decide.
 export const onuKey = (oltId, index) => `${oltId}|${index}`;
 export function buildNetworkModel(map, live) {
-    const byOlt = (rows) => {
-        const out = new Map();
-        for (const r of rows ?? []) { if (!out.has(r.oltId)) out.set(r.oltId, []); out.get(r.oltId).push(r); }
-        return (id) => out.get(id) ?? [];
-    };
-    const [areas, odps, links] = [byOlt(map.areas), byOlt(map.odps), byOlt(map.links)];
+    const olts = map.olts ?? [];
     const snaps = new Map((live?.olts ?? []).map(l => [l.oltId, l]));
-    const parts = (map.olts ?? []).map(olt => {
-        const m = buildModel({ olt, canEdit: map.canEdit, areas: areas(olt.id), odps: odps(olt.id), links: links(olt.id) }, snaps.get(olt.id));
-        const mark = (o) => Object.assign(o, { oltId: olt.id, key: onuKey(olt.id, o.index), fresh: m.fresh });
-        m.unlinkedOnus.forEach(mark);
-        for (const odp of m.odps) { odp.fresh = m.fresh; odp.link = m.link; odp.onus.forEach(mark); }
-        return m;
-    });
-    const all = (key) => parts.flatMap(m => m[key]);
-    const [allOdps, unlinked] = [all('odps'), all('unlinkedOnus')];
-    const stale = parts.filter(m => !m.fresh);
+    const NO_LINK = { status: 'unknown', fresh: false, reason: 'No live data yet.', lastSeen: null };
+    const linkOf = (id) => snaps.get(id)?.link ?? NO_LINK;
+    const onus = olts.flatMap(o => (snaps.get(o.id)?.onus ?? []).map(u => ({ ...u, oltId: o.id })));
+    const odpRows = (map.odps ?? []).map(o => ({ ...o, oltIds: o.oltIds ?? (o.oltId == null ? [] : [o.oltId]) }));
+    const m = buildModel({ canEdit: map.canEdit, areas: map.areas, odps: odpRows, links: map.links }, { onus }, o => onuKey(o.oltId, o.index));
+    const mark = (u) => Object.assign(u, { key: onuKey(u.oltId, u.index), fresh: linkOf(u.oltId).fresh });
+    m.unlinkedOnus.forEach(mark);
+    for (const odp of m.odps) {
+        odp.onus.forEach(mark);
+        // Without an OLT there is no state that could be out of date.
+        odp.link = odp.oltIds.map(linkOf).find(l => !l.fresh) ?? { fresh: true };
+        odp.fresh = odp.link.fresh;
+    }
+    const stale = olts.filter(o => !linkOf(o.id).fresh);
     return {
-        olts: map.olts ?? [], canEdit: !!map.canEdit, areas: map.areas ?? [], odps: allOdps, unlinkedOnus: unlinked,
-        fresh: !parts.length || stale.length < parts.length,
-        stale: stale.map(m => ({ name: m.olt.name, reason: m.link.reason, lastSeen: m.link.lastSeen })),
-        summary: summarize(allOdps, [...allOdps.flatMap(o => o.onus.filter(u => u.inPoll)), ...unlinked], unlinked)
+        olts, canEdit: !!map.canEdit, areas: map.areas ?? [], odps: m.odps, unlinkedOnus: m.unlinkedOnus,
+        fresh: !olts.length || stale.length < olts.length,
+        stale: stale.map(o => ({ name: o.name, reason: linkOf(o.id).reason, lastSeen: linkOf(o.id).lastSeen })),
+        summary: m.summary
     };
 }
 
@@ -218,6 +220,7 @@ export function matchesFilter(odp, filter) {
         case 'down': return odp.counts.down > 0;
         case 'full': return odp.utilization != null && odp.utilization >= 100;
         case 'nocoords': return !odp.hasCoords;
+        case 'noolt': return !odp.oltIds?.length;
         default: return true;
     }
 }

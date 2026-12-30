@@ -82,10 +82,10 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
 
     async function loadTopologyMeta() {
         try {
-            const { areas } = await request(`/api/topology/olts/${oltId}/areas`);
+            const { areas } = await request(`/api/topology/olts/${oltId}/areas?free=1`);      // also ODPs that belong to no OLT yet
             oltAreas = areas;
             const lists = await Promise.all(
-                areas.map(a => request(`/api/topology/areas/${a.id}/odps`))
+                areas.map(a => request(`/api/topology/areas/${a.id}/odps?oltId=${encodeURIComponent(oltId)}&free=1`))
             );
             odpsByArea = {};
             areas.forEach((a, i) => { odpsByArea[a.id] = lists[i].odps; });

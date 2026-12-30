@@ -149,6 +149,20 @@ everything, can be run again at any time, and is run by the installer, by
 `nms update` and after a restore. The dated files in `src/db/migrations/` are a
 record of single changes with their rollback scripts; no program runs them.
 
+### Which OLT a box belongs to
+
+An area, OTB, ODPD or ODC may have no `olt_id`. The database functions
+`ftth_odp_olts`, `ftth_odc_olts` and `ftth_otb_olts` then work it out: from the
+clients and ONUs on the ODPs behind the box. So one ODC can serve several OLTs,
+and a box becomes free again when its last client is gone. A set `olt_id` is
+added to that list. A box that serves no OLT yet is visible to everybody who may
+open the map; the others need at least one OLT in the areas of the user
+(`inScopeOfAny` in `src/utils/roles.js`).
+
+Closures, poles, servers and cable slack are rows of `ftth_points`; cables are
+lines in `ftth_cables`. `src/services/kmlReader.js` reads KMZ/KML files and
+`src/services/kmzImportService.js` turns them into boxes, points and cables.
+
 ## Sign-in sessions
 
 Browser sessions live in memory for 12 hours. The Android app sends

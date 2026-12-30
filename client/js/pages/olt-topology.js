@@ -52,12 +52,14 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
             ${pageHeader({
                 title: 'Topology',
                 titleExtra: '<span id="topo-olt-name" class="text-muted text-lg"></span>',
-                subtitle: 'Areas → ODPs → ONUs. Select an area, then an ODP, to manage which ONUs hang off it.',
+                subtitle: 'Areas → ODPs → ONUs. An ODP belongs to this OLT as soon as a client or ONU of this OLT is on it.',
                 backId: 'btn-back-olt',
                 backLabel: 'Back to OLT',
                 meta: oltContextLine(oltId)
             })}
             ${oltTabsHtml(oltId, 'topology')}
+
+            <label class="text-small" style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="topo-free"> Also show areas and ODPs that belong to no OLT yet</label>
 
             <div id="topo-error" class="form-error" role="alert"></div>
 
@@ -132,6 +134,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
 
     let areas = [];
     let odps = [];
+    const free = () => document.getElementById('topo-free').checked;
     let selectedAreaId = null;
     let selectedOdpId = null;
 
@@ -140,7 +143,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     function renderAreaRows() {
         areasBody.innerHTML = areas.length ? areas.map(area => `
             <tr data-area-id="${area.id}" class="data-row${String(area.id) === String(selectedAreaId) ? ' row-selected' : ''}" style="cursor:pointer;">
-                <td>${escapeHtml(area.name)}</td>
+                <td>${escapeHtml(area.name)}${area.olt_id == null ? ' <span class="text-muted text-small">(no fixed OLT)</span>' : ''}</td>
                 <td class="text-muted">${escapeHtml(area.description) || '-'}</td>
                 ${canEdit ? `
                 <td class="table-actions">
@@ -148,13 +151,13 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
                     <button class="btn btn-danger btn-delete-area">Delete</button>
                 </td>` : ''}
             </tr>
-        `).join('') : `<tr><td colspan="${canEdit ? 3 : 2}"><div class="empty-banner">No areas defined yet for this OLT.</div></td></tr>`;
+        `).join('') : `<tr><td colspan="${canEdit ? 3 : 2}"><div class="empty-banner">No client of this OLT is on an ODP yet. Tick the box above to see the areas without an OLT.</div></td></tr>`;
     }
 
     async function loadAreas() {
         try {
             showError();
-            areas = (await request(`/api/topology/olts/${oltId}/areas`)).areas || [];
+            areas = (await request(`/api/topology/olts/${oltId}/areas${free() ? '?free=1' : ''}`)).areas || [];
             renderAreaRows();
         } catch (err) {
             showError(err.message);
@@ -167,13 +170,18 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
             fields: [
                 { id: 'area-name', label: 'Name', value: area?.name || '' },
                 { id: 'area-description', label: 'Description', value: area?.description || '' },
+                { id: 'area-olt', label: 'Its ODPs belong to', type: 'select', value: area && area.olt_id != null ? 'fixed' : 'clients', options: [
+                    { value: 'clients', label: 'The OLT of their clients' }, { value: 'fixed', label: 'Always this OLT' }] },
             ],
             saveText: area ? 'Save Area' : 'Create Area',
             onSave: async (data) => {
                 try {
                     const payload = { name: data['area-name'], description: data['area-description'] || null };
-                    if (area) await request(`/api/topology/areas/${area.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
-                    else await request(`/api/topology/olts/${oltId}/areas`, { method: 'POST', body: JSON.stringify(payload) });
+                    const fixed = data['area-olt'] === 'fixed';
+                    if (area) await request(`/api/topology/areas/${area.id}`, { method: 'PATCH', body: JSON.stringify({ ...payload, oltId: fixed ? oltId : null }) });
+                    else await request(fixed ? `/api/topology/olts/${oltId}/areas` : '/api/topology/areas', { method: 'POST', body: JSON.stringify(payload) });
+                    // An area without an OLT would not be in the list otherwise.
+                    if (!fixed) document.getElementById('topo-free').checked = true;
                     await loadAreas();
                 } catch (err) {
                     showError(err.message);
@@ -182,6 +190,11 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
             }
         });
     }
+
+    document.getElementById('topo-free').addEventListener('change', () => {
+        loadAreas();
+        if (selectedAreaId) loadOdps();
+    });
 
     if (canEdit) {
         document.getElementById('btn-add-area').addEventListener('click', () => openAreaForm());
@@ -257,7 +270,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
         }
         odpsBody.innerHTML = odps.length ? odps.map(odp => `
             <tr data-odp-id="${odp.id}" class="data-row${String(odp.id) === String(selectedOdpId) ? ' row-selected' : ''}" style="cursor:pointer;">
-                <td>${escapeHtml(odp.name)}</td>
+                <td>${escapeHtml(odp.name)}${odp.olt_ids?.length ? '' : ' <span class="text-muted text-small">(no OLT yet)</span>'}</td>
                 <td class="text-muted">${escapeHtml(odp.description) || '-'}</td>
                 <td class="text-small">${odp.latitude ?? '-'}</td>
                 <td class="text-small">${odp.longitude ?? '-'}</td>
@@ -274,7 +287,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     async function loadOdps() {
         try {
             showError();
-            odps = (await request(`/api/topology/areas/${selectedAreaId}/odps`)).odps || [];
+            odps = (await request(`/api/topology/areas/${selectedAreaId}/odps?oltId=${encodeURIComponent(oltId)}${free() ? '&free=1' : ''}`)).odps || [];
             renderOdpRows();
         } catch (err) {
             showError(err.message);
@@ -454,7 +467,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     async function loadOdpOnus() {
         try {
             showError();
-            const { onus } = await request(`/api/topology/odps/${selectedOdpId}/onus`);
+            const { onus } = await request(`/api/topology/odps/${selectedOdpId}/onus?oltId=${encodeURIComponent(oltId)}`);
 
             const liveOnus = store.oltDetails[oltId]?.onus || [];
             const liveByIndex = new Map(liveOnus.map(o => [String(o.index), o]));

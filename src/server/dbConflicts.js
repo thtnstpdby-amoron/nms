@@ -139,10 +139,6 @@ async function describeDbError(err, ctx = {}) {
         return { status: 409, body: { error: 'Other records still depend on this item. Unlink them first. Nothing was changed.', code: 'HAS_DEPENDENTS' } };
     }
 
-    if (c === 'ftth_customers_odp_same_olt' || c === 'odps_odc_same_olt') {
-        return { status: 409, body: { error: 'The ODP and the linked equipment or customers belong to different OLTs. Nothing was changed.', code: 'WRONG_OLT' } };
-    }
-
     return null;    // unknown: the caller answers 500 with its own generic message
 }
 

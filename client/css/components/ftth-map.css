@@ -563,3 +563,31 @@ button.ftth-hop-main:focus-visible { outline: 2px solid var(--color-primary); ou
 .ftth-import-table td.is-wide { max-width: none; min-width: 260px; white-space: normal; overflow-wrap: anywhere; }
 .ftth-import-table tr.is-bad td { background: var(--color-danger-soft); }
 .ftth-import-table tr.is-bad svg { color: var(--color-danger); vertical-align: -2px; }
+
+/* Closures, servers, poles, cable slack, others; cables */
+.ftth-marker.is-point { width: 24px; height: 24px; }
+.ftth-marker.is-point .ftth-marker-body { width: 24px; height: 24px; border-radius: 50%; border-width: 2px; background: #475569; }
+.ftth-marker.is-point.is-closure .ftth-marker-body { background: #B45309; }
+.ftth-marker.is-point.is-pop .ftth-marker-body { border-radius: 5px; background: #1E293B; }
+.ftth-marker.is-point.is-pole, .ftth-marker.is-point.is-slack { width: 16px; height: 16px; }
+.ftth-marker.is-point.is-pole .ftth-marker-body { width: 10px; height: 10px; margin: 3px; background: #57534E; }
+.ftth-marker.is-point.is-slack .ftth-marker-body { width: 16px; height: 16px; background: #0369A1; }
+.ftth-marker.is-point .ftth-marker-label { top: 26px; font-weight: 500; }
+.ftth-marker.is-point.is-pole .ftth-marker-label, .ftth-marker.is-point.is-slack .ftth-marker-label { top: 17px; }
+.ftth-marker.is-point.is-selected .ftth-marker-body { transform: scale(1.22); box-shadow: 0 0 0 4px var(--color-primary-border), 0 2px 8px rgba(15, 23, 42, .4); }
+.ftth-cable { stroke: #0284C7; stroke-opacity: .85; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.ftth-cable.is-selected { stroke: #EA580C; stroke-opacity: 1; }
+.ftth-legend-shape.is-closure { border-radius: 50%; background: #B45309; }
+.ftth-legend-shape.is-pop { border-radius: 3px; background: #1E293B; }
+.ftth-legend-shape.is-pole { width: 10px; height: 10px; margin: 0 10px 0 2px; border-radius: 50%; background: #57534E; }
+.ftth-legend-line.is-cable { border-top: 3px solid #0284C7; }
+[data-field][hidden] { display: none; }
+
+/* Import of a map file */
+.mapfile-table td, .mapfile-table th { padding: 6px 10px; }
+.mapfile-table td.num, .mapfile-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mapfile-options { display: grid; gap: 10px; margin: var(--space-3) 0; }
+.mapfile-options label { display: flex; gap: 8px; align-items: flex-start; }
+.mapfile-options select { width: auto; }
+.mapfile-guessed { max-height: 260px; overflow: auto; }
+.mapfile-guessed select { min-width: 150px; }

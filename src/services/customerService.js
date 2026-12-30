@@ -8,7 +8,7 @@ const assets = require('./ftthAssetService.js');
 const removedOnus = require('../olt/removedOnus.js');
 const { buildLiveSnapshot, deviceState } = require('./ftthLiveStatus.js');
 const { currency } = require('./servicePlanService.js');
-const { hasOltAccess, hasRouterAccess, canManageBilling, inScope } = require('../utils/roles.js');
+const { hasOltAccess, hasRouterAccess, canManageBilling, inScope, inScopeOfAny } = require('../utils/roles.js');
 
 const num = (v) => (v == null ? null : Number(v));
 
@@ -135,13 +135,15 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
     async function options(session) {
         const olts = oltsOf(session);
         const { rows } = await pool.query(
-            `SELECT o.id, o.name, a.name AS area, a.olt_id, o.splitter_ports, ftth_odp_used(o.id) AS used, u.taken
+            `SELECT o.id, o.name, a.name AS area, ftth_odp_olts(o.id) AS olts, o.splitter_ports, ftth_odp_used(o.id) AS used, u.taken
                FROM odps o JOIN olt_areas a ON a.id = o.area_id
                LEFT JOIN LATERAL (SELECT array_agg(c.odp_port) AS taken FROM ftth_customers c WHERE c.odp_id = o.id AND c.odp_port IS NOT NULL) u ON true
-              WHERE a.olt_id = ANY($1::text[]) ORDER BY a.name, o.name`, [olts.map(o => o.id)]);
+              ORDER BY a.name, o.name`);
+        const mine = new Set(olts.map(o => o.id));
         return {
             networks: olts.map(o => ({ id: o.id, name: o.name })),
-            odps: rows.map(o => ({ id: o.id, oltId: o.olt_id, name: o.name, area: o.area, splitterPorts: o.splitter_ports, usedPorts: Number(o.used), takenPorts: o.taken ?? [] })),
+            // oltIds empty: no client yet, so the ODP can be used by any OLT
+            odps: rows.filter(o => inScopeOfAny(session, o.olts, oltStore.findOlt)).map(o => ({ id: o.id, oltIds: o.olts.filter(id => mine.has(id)), oltId: o.olts.find(id => mine.has(id)) ?? null, name: o.name, area: o.area, splitterPorts: o.splitter_ports, usedPorts: Number(o.used), takenPorts: o.taken ?? [] })),
             devices: await devicesWithoutClient(session)
         };
     }

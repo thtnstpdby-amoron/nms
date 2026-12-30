@@ -21,7 +21,8 @@ import { showConflictNotice, isConflict } from '../conflictNotice.js';
 import {
     SEARCH_RADII, DEFAULT_RADIUS, OTB_TYPES, ASSET_STATUS, INSTALLATION_STATUS, SERVICE_STATUS,
     formatDistance, radiusLabel, capacityText, capacityTone, splitCandidates, formPayload, changedOnly,
-    portOptions, onuOdpWarning, OTB_FIELDS, ODC_FIELDS, ODP_FIELDS, CUSTOMER_FIELDS
+    portOptions, onuOdpWarning, OTB_FIELDS, ODC_FIELDS, ODP_FIELDS, CUSTOMER_FIELDS,
+    otbLabel, POINT_KINDS, pointLabel, POINT_FIELDS, CABLE_FIELDS
 } from './ftthAssetModel.js';
 import { coordState, utilizationTone } from './ftthModel.js';
 import { HOP_LABEL, HOP_ICON, hopTitle, hopSub, traceSummary, locatedHops } from './ftthTraceModel.js';
@@ -84,12 +85,17 @@ function locationFields(item, what) {
         </div>`;
 }
 
+/** What the user calls it. */
+const KIND_NAME = { otb: 'OTB', odc: 'ODC', odp: 'ODP', customer: 'client', point: 'point', cable: 'cable' };
+const nameOf = (kind, item) => (kind === 'otb' ? otbLabel(item) : KIND_NAME[kind]);
+const capital = (s) => s[0].toUpperCase() + s.slice(1);
+
 const statusOptions = (map) => Object.entries(map).map(([k, m]) => [k, m.label]);
 
 /* ------------------------------------------------------------------ the panel */
 // ctx: {
 //   panel, canEdit(kind),
-//   data(oltId): { assets, odps, areas, liveOnu(index) } of one OLT,
+//   data(oltId): { assets, odps, areas, olts, liveOnu(index) }: everything the user sees; liveOnu of that OLT,
 //   map: { pick(label, cb), cancelPick(), showCandidates(result, { chosenId, onPick }), chooseCandidate(id), clearCandidates(), centre() },
 //   onSaved({ kind, id, deleted }), onClose(), selectOdp(id), selectAsset(kind, id)
 // }
@@ -138,6 +144,14 @@ export function createAssetPanel(ctx) {
         ctx.map.cancelPick();
         ctx.map.clearCandidates();
         ctx.map.clearTrace?.();
+        // The map has all there is to know about these.
+        if (kind === 'point' || kind === 'cable') {
+            const { assets } = ctx.data(null);
+            const item = (kind === 'point' ? assets.pointById : assets.cableById).get(id);
+            view.item = item;
+            show(!item ? errorHtml('Map', 'This item no longer exists.') : kind === 'point' ? pointDetail(item) : cableDetail(item));
+            return;
+        }
         const title = kind === 'otb' ? 'OTB' : kind === 'odc' ? 'ODC' : 'Client';
         show(loadingHtml(title));
         const r = await api('GET', `/api/ftth/${kind === 'customer' ? 'customers' : `${kind}s`}/${enc(id)}`);
@@ -154,16 +168,68 @@ export function createAssetPanel(ctx) {
         return `
             <div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm btn-primary" data-act="edit">${icon('edit', { size: 14 })}Edit</button>
-                <button type="button" class="btn btn-sm btn-danger-outline" data-act="delete">${icon('trash', { size: 14 })}Delete ${kind === 'customer' ? 'client' : kind.toUpperCase()}</button>
+                <button type="button" class="btn btn-sm btn-danger-outline" data-act="delete">${icon('trash', { size: 14 })}Delete ${nameOf(kind, view.item)}</button>
             </div>`;
+    }
+
+    // Which OLTs a box serves; its clients decide that.
+    const oltLine = (x) => (!byOlt ? '' : `<dt>OLT</dt><dd>${x.oltIds?.length ? esc(x.oltIds.map(ctx.oltName).join(', ')) : '<span class="text-muted">None yet. The first client on it decides.</span>'}</dd>`);
+    const areaLine = (x) => (x.areaName ? `<dt>Area</dt><dd>${esc(x.areaName)}</dd>` : '');
+
+    function pointDetail(p) {
+        const cables = ctx.data(null).assets.cables.filter(c => (c.fromKind === 'point' && c.fromId === p.id) || (c.toKind === 'point' && c.toId === p.id));
+        return `
+            ${head('mapPin', p.name, esc(pointLabel(p)))}
+            <dl class="ftth-kv">
+                <dt>Location</dt><dd>${locText(p)}</dd>
+                ${areaLine(p)}
+                ${p.notes ? `<dt>Notes</dt><dd class="ftth-pre">${esc(p.notes)}</dd>` : ''}
+                <dt>Updated</dt><dd>${esc(fmtDateTime(p.updatedAt))}</dd>
+            </dl>
+            ${editActions('point')}
+            ${cablesHtml(cables)}`;
+    }
+
+    function cablesHtml(cables) {
+        if (!cables.length) return '';
+        return `<div class="ftth-section-title">Cables <span class="ftth-count">${cables.length}</span></div>
+            <div class="ftth-detail-list">${cables.map(c => `
+                <button type="button" class="ftth-row" data-goto-asset="cable:${c.id}">
+                    <span class="ftth-row-icon is-empty">${icon('link', { size: 14 })}</span>
+                    <span class="ftth-row-main"><span class="ftth-row-title">${esc(c.name)}</span><span class="ftth-row-sub">${esc([c.cableType, formatDistance(c.lengthM)].filter(Boolean).join(' · '))}</span></span>
+                </button>`).join('')}</div>`;
+    }
+    const cablesOf = (kind, id) => cablesHtml(ctx.data(null).assets.cables.filter(c => (c.fromKind === kind && c.fromId === id) || (c.toKind === kind && c.toId === id)));
+
+    const endLink = (kind, id) => {
+        if (!kind) return '<span class="text-muted">Not known</span>';
+        const label = ctx.boxName(kind, id);
+        return kind === 'odp' ? `<a href="#" data-goto-odp="${id}">${esc(label)}</a>` : `<a href="#" data-goto-asset="${kind}:${id}">${esc(label)}</a>`;
+    };
+
+    function cableDetail(c) {
+        return `
+            ${head('link', c.name, 'Cable')}
+            <dl class="ftth-kv">
+                <dt>Type</dt><dd>${val(c.cableType)}</dd>
+                <dt>Cores</dt><dd>${val(c.coreCount)}</dd>
+                <dt>Length</dt><dd>${esc(formatDistance(c.lengthM))} <span class="text-muted">along the line on the map</span></dd>
+                <dt>From</dt><dd>${endLink(c.fromKind, c.fromId)}</dd>
+                <dt>To</dt><dd>${endLink(c.toKind, c.toId)}</dd>
+                ${c.notes ? `<dt>Notes</dt><dd class="ftth-pre">${esc(c.notes)}</dd>` : ''}
+                <dt>Updated</dt><dd>${esc(fmtDateTime(c.updatedAt))}</dd>
+            </dl>
+            ${editActions('cable')}`;
     }
 
     function otbDetail(t) {
         const util = t.coreUtilization;
         return `
-            ${head('server', t.code, `OTB · ${esc(t.name)}`)}
+            ${head('server', t.code, `${otbLabel(t)} · ${esc(t.name)}`)}
             <div class="ftth-badges">${badge(ASSET_STATUS[t.status], t.status)}${t.otbType ? `<span class="ftth-chip">${esc(OTB_TYPES[t.otbType] ?? t.otbType)}</span>` : ''}</div>
             <dl class="ftth-kv">
+                ${oltLine(t)}
+                ${areaLine(t)}
                 <dt>Location</dt><dd>${locText(t)}</dd>
                 <dt>Address</dt><dd>${val(t.address)}</dd>
                 <dt>Cores</dt><dd>${t.coreCapacity ? `${t.coresUsed ?? '?'} / ${t.coreCapacity} used${util != null ? ` <span class="ftth-row-pct is-${utilizationTone(util)}">${util}%</span>` : ''}` : '<span class="text-muted">Capacity not recorded</span>'}</dd>
@@ -174,12 +240,13 @@ export function createAssetPanel(ctx) {
             </dl>
             ${t.coreCapacity && util != null ? `<div class="ftth-bar"><span class="is-${utilizationTone(util)}" style="width:${Math.min(100, util)}%"></span></div>` : ''}
             ${editActions('otb')}
-            <div class="ftth-section-title">ODCs fed by this OTB <span class="ftth-count">${t.odcs.length}</span></div>
+            <div class="ftth-section-title">ODCs fed by this ${otbLabel(t)} <span class="ftth-count">${t.odcs.length}</span></div>
             <div class="ftth-detail-list">${t.odcs.length ? t.odcs.map(d => `
                 <button type="button" class="ftth-row" data-goto-asset="odc:${d.id}">
                     <span class="ftth-row-icon is-empty">${icon('archive', { size: 14 })}</span>
                     <span class="ftth-row-main"><span class="ftth-row-title">${esc(d.code)}</span><span class="ftth-row-sub">${esc(d.name)}</span></span>
-                </button>`).join('') : '<div class="ftth-empty-list">No ODC is linked to this OTB.</div>'}</div>`;
+                </button>`).join('') : '<div class="ftth-empty-list">No ODC is linked to it.</div>'}</div>
+            ${cablesOf('otb', t.id)}`;
     }
 
     function odcDetail(d) {
@@ -188,9 +255,11 @@ export function createAssetPanel(ctx) {
             ${head('archive', d.code, `ODC · ${esc(d.name)}`)}
             <div class="ftth-badges">${badge(ASSET_STATUS[d.status], d.status)}</div>
             <dl class="ftth-kv">
+                ${oltLine(d)}
+                ${areaLine(d)}
                 <dt>Location</dt><dd>${locText(d)}</dd>
                 <dt>Address</dt><dd>${val(d.address)}</dd>
-                <dt>OTB</dt><dd>${d.otbId ? `<a href="#" data-goto-asset="otb:${d.otbId}">${esc(d.otbCode)}</a> <span class="text-muted">${esc(d.otbName ?? '')}</span>` : '<span class="text-muted">Not linked</span>'}</dd>
+                <dt>OTB / ODPD</dt><dd>${d.otbId ? `<a href="#" data-goto-asset="otb:${d.otbId}">${esc(d.otbCode)}</a> <span class="text-muted">${esc(d.otbName ?? '')}</span>` : '<span class="text-muted">Not linked</span>'}</dd>
                 <dt>Splitter</dt><dd>${val(d.splitterConfig)}</dd>
                 <dt>Output ports</dt><dd>${d.capacityPorts ? `${s.odpCount} / ${d.capacityPorts} used by ODPs <span class="ftth-row-pct is-${utilizationTone(s.outputUtilization)}">${s.outputUtilization}%</span>` : `${s.odpCount} ODP(s) <span class="text-muted">(capacity not recorded)</span>`}</dd>
                 <dt>ODP ports</dt><dd>${s.odpPortsTotal ? `${s.odpPortsUsed} / ${s.odpPortsTotal} in use${s.odpPortUtilization != null ? ` <span class="ftth-row-pct is-${utilizationTone(s.odpPortUtilization)}">${s.odpPortUtilization}%</span>` : ''}` : dash}${s.odpUnknownCapacity ? `<div class="field-hint">${s.odpUnknownCapacity} ODP(s) without splitter size are left out (${s.odpPortsUsedAll - s.odpPortsUsed} in use there).</div>` : ''}</dd>
@@ -205,7 +274,8 @@ export function createAssetPanel(ctx) {
                     <span class="ftth-row-icon is-empty">${icon('pin', { size: 14 })}</span>
                     <span class="ftth-row-main"><span class="ftth-row-title">${esc(o.name)}</span><span class="ftth-row-sub">${esc(o.areaName)}${o.latitude == null ? ' · no location' : ''}</span></span>
                     <span class="ftth-row-end"><span class="ftth-row-cap">${o.splitterPorts ? `${o.usedPorts}/${o.splitterPorts}` : `${o.usedPorts}/—`}</span></span>
-                </button>`).join('') : '<div class="ftth-empty-list">No ODP is linked to this ODC yet. Link one from the ODP panel (“Edit ODP”).</div>'}</div>`;
+                </button>`).join('') : '<div class="ftth-empty-list">No ODP is linked to this ODC yet. Link one from the ODP panel (“Edit ODP”).</div>'}</div>
+            ${cablesOf('odc', d.id)}`;
     }
 
     function customerDetail(c) {
@@ -339,15 +409,59 @@ export function createAssetPanel(ctx) {
 
     const section = (title, inner) => `<fieldset class="ftth-fieldset"><legend>${esc(title)}</legend><div class="form-grid">${inner}</div></fieldset>`;
 
-    function openOtb(item = null, oltId = item?.oltId) {
+    const areaOptions = (areas) => [['', 'No area'], ...areas.map(a => [a.id, a.oltId ? `${a.name} — ${ctx.oltName(a.oltId)}` : a.name])];
+    // A box normally follows its clients; an OLT can also be written down.
+    const ownerFields = (x) => {
+        const { areas, olts } = ctx.data(null);
+        return `
+            ${field('areaId', 'Area', control('areaId', { value: x.areaId ?? '', options: areaOptions(areas) }))}
+            ${field('oltId', 'OLT', control('oltId', { value: x.oltId ?? '', options: [['', 'Follows the clients'], ...olts.map(o => [o.id, o.name ?? o.id])] }), { hint: 'The clients on its ODPs decide the OLT. Choose one only to fix it.' })}`;
+    };
+
+    function openPoint(item = null) {
         token++;
-        olt = oltId;
+        view = { kind: 'point', mode: 'form', item };
+        const p = item || {};
+        show(formShell(item ? `Edit ${p.name}` : 'Add to the map', 'Closure, pole, server, …', 'mapPin', `
+            ${section('Details', `
+                ${field('kind', 'Type', control('kind', { value: p.kind ?? 'closure', options: Object.entries(POINT_KINDS).map(([k, m]) => [k, m.label]) }))}
+                ${field('name', 'Name', control('name', { value: p.name, max: 128, required: true }), { required: true })}
+                ${field('typeLabel', 'Type name', control('typeLabel', { value: p.typeLabel, max: 64, placeholder: 'only for “Other”' }))}
+                ${field('areaId', 'Area', control('areaId', { value: p.areaId ?? '', options: areaOptions(ctx.data(null).areas) }))}`)}
+            ${section('Location', locationFields(p, 'point').replace(/<span class="field-hint">.*?<\/span>/, ''))}
+            ${section('Notes', field('notes', 'Notes', control('notes', { type: 'textarea', value: p.notes, max: 4000 }), { span2: true }))}
+        `, item ? 'Save' : 'Add'));
+    }
+
+    function openCable(item) {
+        token++;
+        view = { kind: 'cable', mode: 'form', item };
+        const { assets, odps } = ctx.data(null);
+        const group = (label, kind, rows, name) => (rows.length ? `<optgroup label="${label}">${rows.map(r => `<option value="${kind}:${r.id}">${esc(name(r))}</option>`).join('')}</optgroup>` : '');
+        const boxes = `<option value="">Not known</option>${group('OTB / ODPD', 'otb', assets.otbs, r => r.code)}${group('ODC', 'odc', assets.odcs, r => r.code)}${group('ODP', 'odp', odps, r => r.name)}${group('Closures, servers and others', 'point', assets.points.filter(p => p.kind !== 'pole'), r => r.name)}${group('Poles', 'point', assets.points.filter(p => p.kind === 'pole'), r => r.name)}`;
+        const end = (name) => `<select class="input-field" name="${name}" id="f-${name}">${boxes}</select>`;
+        show(formShell(`Edit ${item.name}`, 'Cable', 'link', `
+            ${section('Cable', `
+                ${field('name', 'Name', control('name', { value: item.name, max: 128, required: true }), { span2: true, required: true })}
+                ${field('cableType', 'Type', control('cableType', { value: item.cableType, max: 64, placeholder: 'e.g. ADSS 24C' }))}
+                ${field('coreCount', 'Cores', control('coreCount', { type: 'number', value: item.coreCount ?? '' }))}
+                ${field('from', 'From', end('from'), { span2: true })}
+                ${field('to', 'To', end('to'), { span2: true })}
+                ${field('notes', 'Notes', control('notes', { type: 'textarea', value: item.notes, max: 4000 }), { span2: true })}`)}
+            <div class="ftth-hint">This does not change to which ODC an ODP belongs. That is in “Edit ODP”.</div>
+        `, 'Save cable'));
+        for (const side of ['from', 'to']) if (item[`${side}Kind`]) panel.querySelector(`#f-${side}`).value = `${item[`${side}Kind`]}:${item[`${side}Id`]}`;
+    }
+
+    function openOtb(item = null) {
+        token++;
         view = { kind: 'otb', mode: 'form', item };
         const t = item || {};
-        show(formShell(item ? `Edit ${t.code}` : 'Add OTB', 'Optical termination box', 'server', `
-            ${section('OTB', `
+        show(formShell(item ? `Edit ${t.code}` : 'Add OTB or ODPD', 'Between the OLT and the ODCs', 'server', `
+            ${section(otbLabel(t), `
                 ${field('code', 'Code', control('code', { value: t.code, max: 64, required: true, placeholder: 'OTB-01' }), { required: true })}
                 ${field('name', 'Name', control('name', { value: t.name, max: 128, required: true }), { required: true })}
+                ${ownerFields(t)}
                 ${field('otbType', 'Type', control('otbType', { value: t.otbType ?? '', options: [['', 'Not specified'], ...Object.entries(OTB_TYPES)] }))}
                 ${field('status', 'Status', control('status', { value: t.status ?? 'active', options: statusOptions(ASSET_STATUS) }))}
                 ${field('coreCapacity', 'Core capacity', control('coreCapacity', { type: 'number', value: t.coreCapacity ?? '', placeholder: 'e.g. 48' }), { hint: 'Leave empty if not known.' })}
@@ -358,20 +472,20 @@ export function createAssetPanel(ctx) {
             ${section('Notes', `
                 ${field('description', 'Description', control('description', { value: t.description, max: 1000 }), { span2: true })}
                 ${field('notes', 'Notes', control('notes', { type: 'textarea', value: t.notes, max: 4000 }), { span2: true })}`)}
-        `, item ? 'Save OTB' : 'Add OTB'));
+        `, item ? 'Save' : 'Add'));
     }
 
-    function openOdc(item = null, oltId = item?.oltId) {
+    function openOdc(item = null) {
         token++;
-        olt = oltId;
         view = { kind: 'odc', mode: 'form', item };
         const d = item || {};
-        const otbs = ctx.data(olt).assets.otbs;
+        const { otbs } = ctx.data(null).assets;
         show(formShell(item ? `Edit ${d.code}` : 'Add ODC', 'Optical distribution cabinet', 'archive', `
             ${section('ODC', `
                 ${field('code', 'Code', control('code', { value: d.code, max: 64, required: true, placeholder: 'ODC-01' }), { required: true })}
                 ${field('name', 'Name', control('name', { value: d.name, max: 128, required: true }), { required: true })}
-                ${field('otbId', 'OTB (optional)', control('otbId', { value: d.otbId ?? '', options: [['', 'Not linked'], ...otbs.map(o => [o.id, `${o.code} — ${o.name}`])] }), { span2: true, hint: otbs.length ? '' : 'No OTB recorded for this OLT yet.' })}
+                ${ownerFields(d)}
+                ${field('otbId', 'OTB / ODPD (optional)', control('otbId', { value: d.otbId ?? '', options: [['', 'Not linked'], ...otbs.map(o => [o.id, `${o.code} — ${o.name}`])] }), { span2: true, hint: otbs.length ? '' : 'No OTB or ODPD recorded yet.' })}
                 ${field('capacityPorts', 'Output ports', control('capacityPorts', { type: 'number', value: d.capacityPorts ?? '', placeholder: 'e.g. 24' }), { hint: 'Ports toward ODPs. Empty = not known.' })}
                 ${field('splitterConfig', 'Splitter configuration', control('splitterConfig', { value: d.splitterConfig, max: 64, placeholder: 'e.g. 3 × 1:8' }))}
                 ${field('status', 'Status', control('status', { value: d.status ?? 'active', options: statusOptions(ASSET_STATUS) }))}`)}
@@ -385,27 +499,28 @@ export function createAssetPanel(ctx) {
     }
 
     // ODPs stay in Topology; this form uses the Topology API.
-    function openOdp(item = null, oltId = item?.oltId) {
+    function openOdp(item = null) {
         token++;
-        olt = oltId;
         view = { kind: 'odp', mode: 'form', item };
-        const { areas, assets } = ctx.data(olt);
+        const { areas, assets } = ctx.data(null);
         const o = item || {};
-        if (!item && !areas.length) {
-            show(`${head('pin', 'Add ODP', 'Topology')}<div class="ftth-note is-warning">${icon('alert', { size: 14 })}<span>ODPs belong to an area. This OLT has no area yet: create one in Topology first.</span></div>
-                <div class="ftth-detail-actions"><a class="btn btn-sm btn-primary" href="#/olt/${enc(olt)}/topology">${icon('topology', { size: 14 })}Open Topology</a></div>`);
-            return;
-        }
         show(formShell(item ? `Edit ${o.name}` : 'Add ODP', 'Stored in Topology', 'pin', `
             ${section('ODP', `
-                ${item ? '' : field('areaId', 'Area', control('areaId', { value: areas[0]?.id, options: areas.map(a => [a.id, a.name]) }), { required: true })}
+                ${item ? '' : `${field('areaId', 'Area', control('areaId', { value: areas[0]?.id ?? 'new', options: [...areaOptions(areas).slice(1), ['new', 'New area…']] }), { required: true })}
+                ${field('newArea', 'Name of the new area', control('newArea', { max: 128 }))}`}
                 ${field('name', 'Name', control('name', { value: o.name, max: 128, required: true }), { required: true })}
-                ${field('splitterPorts', 'Splitter', control('splitterPorts', { value: o.splitterPorts ?? '', options: [['', 'Not recorded (capacity unknown)'], ...SPLITTERS.map(n => [n, `1:${n}`])] }), { hint: 'Ports in use count customers and ONUs.' })}
+                ${field('splitterPorts', 'Splitter', control('splitterPorts', { value: item ? o.splitterPorts ?? '' : 4, options: [['', 'Not recorded (capacity unknown)'], ...SPLITTERS.map(n => [n, `1:${n}`])] }), { hint: 'Ports in use count customers and ONUs.' })}
                 ${assets.installed ? field('odcId', 'ODC (optional)', control('odcId', { value: o.odcId ?? '', options: [['', 'Not linked'], ...assets.odcs.map(d => [d.id, `${d.code} — ${d.capacityPorts ? `${d.stats.outputsFree} of ${d.capacityPorts} outputs free` : 'outputs not recorded'}`, { disabled: d.capacityPorts && d.stats.outputsFree === 0 && String(d.id) !== String(o.odcId) }])] }), { span2: true }) : ''}
                 ${field('description', 'Description', control('description', { value: o.description, max: 1000 }), { span2: true })}`)}
             ${section('Location', locationFields(o, 'ODP'))}
             <div class="ftth-hint">Assigning ONUs and deleting ODPs stay in Topology.</div>
         `, item ? 'Save ODP' : 'Add ODP'));
+        toggleNewArea();
+    }
+
+    function toggleNewArea() {
+        const box = panel.querySelector('[data-field="newArea"]');
+        if (box) box.hidden = panel.querySelector('#f-areaId').value !== 'new';
     }
 
     async function openCustomer(item = null, oltId = item?.oltId) {
@@ -414,8 +529,14 @@ export function createAssetPanel(ctx) {
         view = { kind: 'customer', mode: 'form', item, onus: null, ports: null, nearest: null, radius: DEFAULT_RADIUS, chosenId: item?.odpId ?? null };
         const c = item || {};
         const { odps } = ctx.data(olt);
+        // ODPs of this OLT and those without one first, then those of other OLTs.
         const byArea = new Map();
-        for (const o of odps) { if (!byArea.has(o.areaName)) byArea.set(o.areaName, []); byArea.get(o.areaName).push(o); }
+        const mine = (o) => !o.oltIds.length || o.oltIds.includes(olt);
+        for (const o of [...odps].sort((a, b) => mine(b) - mine(a))) {
+            const label = mine(o) ? o.areaName : `${o.areaName} — ${ctx.oltName(o.oltIds[0]) ?? 'other network'}`;
+            if (!byArea.has(label)) byArea.set(label, []);
+            byArea.get(label).push(o);
+        }
         const odpOptions = `<option value="">No ODP yet</option>` + [...byArea.entries()].map(([area, list]) =>
             `<optgroup label="${esc(area || 'No area')}">${list.map(o => `<option value="${o.id}"${String(o.id) === String(c.odpId ?? '') ? ' selected' : ''}>${esc(o.name)} — ${o.splitterPorts ? `${o.used}/${o.splitterPorts}` : `${o.used}/? (capacity unknown)`}</option>`).join('')}</optgroup>`).join('');
         show(formShell(item ? `Edit ${c.customerCode}` : 'Add client', 'Client record', 'user', `
@@ -607,7 +728,7 @@ export function createAssetPanel(ctx) {
         const kind = view.kind;
         const item = view.item;
         // Required fields, checked again by the server.
-        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['name'] }[kind];
+        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['name'], point: ['name', 'latitude'], cable: ['name'] }[kind];
         for (const k of required) if (!String(values[k] ?? '').trim()) return fieldError(k, 'This field is required.');
         const latS = String(values.latitude ?? '').trim();
         const lngS = String(values.longitude ?? '').trim();
@@ -615,11 +736,12 @@ export function createAssetPanel(ctx) {
         if (latS !== '' && coordState(latS, lngS) !== 'ok') return fieldError('latitude', 'Not a valid location (0, 0 is not accepted).');
 
         let method, url, body;
-        if (kind === 'otb' || kind === 'odc') {
-            const p = formPayload(values, kind === 'otb' ? OTB_FIELDS : ODC_FIELDS);
-            body = item ? changedOnly(p, item) : p;
+        if (kind !== 'customer' && kind !== 'odp') {
+            const p = formPayload(values, { otb: OTB_FIELDS, odc: ODC_FIELDS, point: POINT_FIELDS, cable: CABLE_FIELDS }[kind]);
+            const end = (side) => (item?.[`${side}Kind`] ? `${item[`${side}Kind`]}:${item[`${side}Id`]}` : null);
+            body = item ? changedOnly(p, kind === 'cable' ? { ...item, from: end('from'), to: end('to') } : item) : p;
             method = item ? 'PATCH' : 'POST';
-            url = item ? `/api/ftth/${kind}s/${enc(item.id)}` : `/api/ftth/olts/${enc(olt)}/${kind}s`;
+            url = `/api/ftth/${kind}s${item ? `/${enc(item.id)}` : ''}`;
         } else if (kind === 'customer') {
             const p = formPayload(values, CUSTOMER_FIELDS);
             body = item ? changedOnly(p, item) : p;
@@ -630,6 +752,15 @@ export function createAssetPanel(ctx) {
             if (!ctx.data(olt).assets.installed) delete p.odcId;
             body = item ? changedOnly(p, { ...item, odcId: item.odcId ?? null }) : p;
             method = item ? 'PATCH' : 'POST';
+            if (!item && values.areaId === 'new') {
+                if (!values.newArea.trim()) return fieldError('newArea', 'This field is required.');
+                const a = await api('POST', '/api/topology/areas', { name: values.newArea.trim() });
+                if (!a.ok) return fieldError('newArea', a.body?.error || 'The area could not be created.');
+                // Kept when the ODP itself is refused and sent again.
+                values.areaId = a.body.area.id;
+                panel.querySelector('#f-areaId').add(new Option(a.body.area.name, a.body.area.id, true, true));
+                toggleNewArea();
+            }
             url = item ? `/api/topology/odps/${enc(item.id)}` : `/api/topology/areas/${enc(values.areaId)}/odps`;
         }
         if (item && !Object.keys(body).length) { toast({ title: 'Nothing changed', tone: 'info' }); return showAfterSave(kind, item.id); }
@@ -643,8 +774,8 @@ export function createAssetPanel(ctx) {
         if (btn.isConnected) { btn.disabled = false; btn.classList.remove('is-loading'); }
         if (r.ok) {
             const saved = r.body[kind] ?? r.body.odp;
-            const label = kind === 'customer' ? saved.customerCode : kind === 'odp' ? saved.name : saved.code;
-            toast({ title: `${kind === 'customer' ? 'Client' : kind.toUpperCase()} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
+            const label = saved.customerCode ?? saved.code ?? saved.name;
+            toast({ title: `${capital(nameOf(kind, saved))} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
             ctx.map.cancelPick();
             ctx.map.clearCandidates();
             await ctx.onSaved({ kind, id: saved.id });
@@ -665,14 +796,17 @@ export function createAssetPanel(ctx) {
     async function remove() {
         const { kind, item } = view || {};
         if (!item || busy) return;
-        const label = kind === 'customer' ? `${item.customerCode} (${item.name})` : `${item.code} (${item.name})`;
-        const impacts = kind === 'otb'
+        const code = item.customerCode ?? item.code;
+        const label = code && code !== item.name ? `${code} (${item.name})` : item.name;
+        const impacts = kind === 'point' || kind === 'cable'
+            ? ['Only this item on the map is deleted. Boxes and clients are not changed.', 'Recorded in the activity log.']
+            : kind === 'otb'
             ? ['Refused while ODCs are linked to it. ODCs are never unlinked or deleted automatically.', 'Recorded in the activity log.']
             : kind === 'odc'
                 ? ['Refused while ODPs are linked to it. ODPs are never unlinked or deleted automatically.', 'Recorded in the activity log.']
                 : ['Frees the ODP port and the ONU binding of this customer.', 'The ONU, the ODP and Topology are not changed.', 'Recorded in the activity log (with the last ONU serial).'];
         const ok = await confirmDialog({
-            title: `Delete ${kind === 'customer' ? 'client' : kind.toUpperCase()}?`,
+            title: `Delete ${nameOf(kind, item)}?`,
             message: `<strong>${esc(label)}</strong>`,
             impacts: impacts.map(esc),
             confirmLabel: 'Delete',
@@ -683,7 +817,7 @@ export function createAssetPanel(ctx) {
         const r = await api('DELETE', `/api/ftth/${kind === 'customer' ? 'customers' : `${kind}s`}/${enc(item.id)}`);
         busy = false;
         if (r.ok) {
-            toast({ title: `${kind === 'customer' ? 'Client' : kind.toUpperCase()} deleted`, message: label, tone: 'success' });
+            toast({ title: `${capital(nameOf(kind, item))} deleted`, message: label, tone: 'success' });
             close();
             await ctx.onSaved({ kind, id: item.id, deleted: true });
             return;
@@ -710,6 +844,8 @@ export function createAssetPanel(ctx) {
         if (act === 'edit' && view?.item) {
             if (view.kind === 'otb') openOtb(view.item);
             else if (view.kind === 'odc') openOdc(view.item);
+            else if (view.kind === 'point') openPoint(view.item);
+            else if (view.kind === 'cable') openCable(view.item);
             else if (view.kind === 'customer') openCustomer(view.item);
             return;
         }
@@ -719,7 +855,7 @@ export function createAssetPanel(ctx) {
         const hop = t.closest('[data-hop]');
         if (hop && view?.mode === 'trace') { ctx.map.focusTraceHop?.(Number(hop.dataset.hop)); return; }
         if (act === 'pick') {
-            const what = view?.kind === 'customer' ? 'the customer' : `the ${view?.kind?.toUpperCase()}`;
+            const what = view?.kind === 'customer' ? 'the customer' : view?.kind === 'point' ? 'it' : `the ${view?.kind?.toUpperCase()}`;
             ctx.map.pick(`Click the map where ${what} is.`, (ll) => {
                 const lat = panel.querySelector('#f-latitude');
                 const lng = panel.querySelector('#f-longitude');
@@ -767,6 +903,7 @@ export function createAssetPanel(ctx) {
             updateOnuWarning();
             if (view.nearest) { renderNearest(); ctx.map.chooseCandidate(view.chosenId); }
         }
+        if (e.target.id === 'f-areaId') toggleNewArea();
         if (e.target.id === 'f-onuIndex') updateOnuWarning();
     });
 
@@ -775,7 +912,7 @@ export function createAssetPanel(ctx) {
     return {
         showDetail,
         showTrace,
-        openOtb, openOdc, openOdp, openCustomer,
+        openOtb, openOdc, openOdp, openCustomer, openPoint,
         close,
         isOpen: () => !!view,
         isForm: () => view?.mode === 'form',

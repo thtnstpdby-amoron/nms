@@ -25,10 +25,15 @@ async function checkoutClient() {
     };
 }
 
-async function listAreas(oltId) {
+// The areas of an OLT, and those without an OLT that have an ODP with a client
+// of this one. free: also the other areas without an OLT.
+async function listAreas(oltId, { free = false } = {}) {
+    const installed = await ftthSchema.isInstalled();
     const result = await pool.query(
-        `SELECT * FROM olt_areas WHERE olt_id = $1 ORDER BY name ASC`,
-        [oltId]
+        `SELECT * FROM olt_areas a WHERE olt_id = $1
+            ${installed ? `OR (olt_id IS NULL AND ($2 OR EXISTS (SELECT 1 FROM odps o WHERE o.area_id = a.id AND $1 = ANY(ftth_odp_olts(o.id)))))` : 'AND $2::boolean IS NOT NULL'}
+          ORDER BY name ASC`,
+        [oltId, free]
     );
     return result.rows;
 }
@@ -99,11 +104,11 @@ async function updateArea(id, updates) {
     const result = await pool.query(
         `
         UPDATE olt_areas
-        SET name = $1, description = $2, updated_at = now()
+        SET name = $1, description = $2, olt_id = $4, updated_at = now()
         WHERE id = $3
         RETURNING *
         `,
-        [name, description, id]
+        [name, description, id, updates.oltId !== undefined ? updates.oltId : existing.olt_id]
     );
     return result.rows[0];
 }
@@ -121,6 +126,7 @@ async function listOdps(areaId) {
     const result = await pool.query(
         `
         SELECT d.*, x.used AS assigned_count, x.used AS used_ports,
+               ${installed ? 'ftth_odp_olts(d.id)' : 'ARRAY(SELECT olt_id FROM olt_areas WHERE id = d.area_id)'} AS olt_ids,
                CASE WHEN d.splitter_ports IS NULL THEN NULL ELSE GREATEST(d.splitter_ports - x.used, 0) END AS free_ports
         FROM odps d
         CROSS JOIN LATERAL (SELECT ${ftthSchema.usedPortsSql(installed, 'd.id')} AS used) x

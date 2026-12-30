@@ -17,8 +17,8 @@ android {
         applicationId = "id.nms.mobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.2.1"
+        versionCode = 6
+        versionName = "2.4.0"
     }
     if (keystore.isNotEmpty()) {
         signingConfigs.create("release") {

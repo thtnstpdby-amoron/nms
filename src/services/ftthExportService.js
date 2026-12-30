@@ -41,7 +41,7 @@ async function exportRows(kind, oltId, db = pool) {
     if (kind === 'otb') {
         const r = await db.query(
             `SELECT t.*, (SELECT count(*) FROM ftth_odcs d WHERE d.otb_id = t.id) AS odc_count
-               FROM ftth_otbs t WHERE t.olt_id = $1 ORDER BY t.code`, [oltId]);
+               FROM ftth_otbs t WHERE $1 = ANY(ftth_otb_olts(t.id)) ORDER BY t.code`, [oltId]);
         return r.rows.map(x => ({
             code: x.code, name: x.name, otb_type: x.otb_type, status: x.status,
             latitude: num(x.latitude), longitude: num(x.longitude), address: x.address,
@@ -53,7 +53,7 @@ async function exportRows(kind, oltId, db = pool) {
         const r = await db.query(
             `SELECT d.*, t.code AS otb_code, (SELECT count(*) FROM odps o WHERE o.odc_id = d.id) AS odp_count
                FROM ftth_odcs d LEFT JOIN ftth_otbs t ON t.id = d.otb_id
-              WHERE d.olt_id = $1 ORDER BY d.code`, [oltId]);
+              WHERE $1 = ANY(ftth_odc_olts(d.id)) ORDER BY d.code`, [oltId]);
         return r.rows.map(x => ({
             code: x.code, name: x.name, otb_code: x.otb_code, status: x.status,
             latitude: num(x.latitude), longitude: num(x.longitude), address: x.address,
@@ -70,7 +70,7 @@ async function exportRows(kind, oltId, db = pool) {
                FROM odps o
                JOIN olt_areas a ON a.id = o.area_id
                ${installed ? 'LEFT JOIN ftth_odcs dc ON dc.id = o.odc_id' : ''}
-              WHERE a.olt_id = $1 ORDER BY a.name, o.name`, [oltId]);
+              WHERE ${installed ? '$1 = ANY(ftth_odp_olts(o.id))' : 'a.olt_id = $1'} ORDER BY a.name, o.name`, [oltId]);
         return r.rows.map(x => ({
             area: x.area_name, name: x.name, description: x.description,
             latitude: num(x.latitude), longitude: num(x.longitude),

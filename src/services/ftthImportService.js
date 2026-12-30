@@ -173,12 +173,14 @@ const pairKey = (a, b) => JSON.stringify([a, b]);
 // With lock: true (commit) the rows the import depends on are locked first, in
 // a fixed order (ONUs, then ODPs/ODCs by id: the order the triggers use), so
 // the figures read afterwards cannot change before the import is committed.
+// Areas and boxes without an OLT yet can be used too; of two with one name, that
+// of this OLT counts (it comes last, so it wins in the maps below).
 async function loadFacts(db, kind, oltId, rows, lock) {
     if (kind === 'otb') {
         return { codes: new Set((await select(db, `SELECT code FROM ftth_otbs WHERE olt_id = $1`, [oltId])).map(x => x.code)) };
     }
     if (kind === 'odc') {
-        const otbs = await select(db, `SELECT id, code FROM ftth_otbs WHERE olt_id = $1 ORDER BY id ${lock ? 'FOR KEY SHARE' : ''}`, [oltId]);
+        const otbs = await select(db, `SELECT id, code FROM ftth_otbs WHERE (olt_id = $1 OR olt_id IS NULL) ORDER BY olt_id NULLS FIRST, id ${lock ? 'FOR KEY SHARE' : ''}`, [oltId]);
         return {
             codes: new Set((await select(db, `SELECT code FROM ftth_odcs WHERE olt_id = $1`, [oltId])).map(x => x.code)),
             otbs: new Map(otbs.map(x => [x.code, x])),
@@ -187,14 +189,14 @@ async function loadFacts(db, kind, oltId, rows, lock) {
     if (kind === 'odp') {
         const codes = distinct(rows, 'odc_code');
         if (lock) {
-            await db.query(`SELECT id FROM olt_areas WHERE olt_id = $1 ORDER BY id FOR KEY SHARE`, [oltId]);
-            await db.query(`SELECT id FROM ftth_odcs WHERE olt_id = $1 AND code = ANY($2::text[]) ORDER BY id FOR NO KEY UPDATE`, [oltId, codes]);
+            await db.query(`SELECT id FROM olt_areas WHERE (olt_id = $1 OR olt_id IS NULL) ORDER BY id FOR KEY SHARE`, [oltId]);
+            await db.query(`SELECT id FROM ftth_odcs WHERE (olt_id = $1 OR olt_id IS NULL) AND code = ANY($2::text[]) ORDER BY id FOR NO KEY UPDATE`, [oltId, codes]);
         }
-        const areas = await select(db, `SELECT id, name FROM olt_areas WHERE olt_id = $1`, [oltId]);
-        const odps = await select(db, `SELECT o.area_id, o.name FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE a.olt_id = $1`, [oltId]);
+        const areas = await select(db, `SELECT id, name FROM olt_areas WHERE (olt_id = $1 OR olt_id IS NULL) ORDER BY olt_id NULLS FIRST`, [oltId]);
+        const odps = await select(db, `SELECT o.area_id, o.name FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE (a.olt_id = $1 OR a.olt_id IS NULL)`, [oltId]);
         const odcs = await select(db,
             `SELECT d.id, d.code, d.capacity_ports, (SELECT count(*) FROM odps o WHERE o.odc_id = d.id)::int AS linked
-               FROM ftth_odcs d WHERE d.olt_id = $1 AND d.code = ANY($2::text[])`, [oltId, codes]);
+               FROM ftth_odcs d WHERE (d.olt_id = $1 OR d.olt_id IS NULL) AND d.code = ANY($2::text[]) ORDER BY d.olt_id NULLS FIRST`, [oltId, codes]);
         return {
             areas: new Map(areas.map(x => [x.name, x])),
             odps: new Set(odps.map(x => pairKey(x.area_id, x.name))),
@@ -208,7 +210,7 @@ async function loadFacts(db, kind, oltId, rows, lock) {
         await db.query(`SELECT id FROM onus WHERE olt_id = $1 AND onu_index = ANY($2::text[]) ORDER BY id FOR SHARE`, [oltId, indexes]);
         await db.query(
             `SELECT o.id FROM odps o JOIN olt_areas a ON a.id = o.area_id
-              WHERE a.olt_id = $1 AND (o.name = ANY($2::text[])
+              WHERE (a.olt_id = $1 OR a.olt_id IS NULL) AND (o.name = ANY($2::text[])
                  OR o.id IN (SELECT u.odp_id FROM onus u WHERE u.olt_id = $1 AND u.onu_index = ANY($3::text[])))
               ORDER BY o.id FOR NO KEY UPDATE OF o`, [oltId, names, indexes]);
     }
@@ -216,13 +218,13 @@ async function loadFacts(db, kind, oltId, rows, lock) {
     const odps = await select(db,
         `SELECT o.id, o.name, a.name AS area, o.splitter_ports, ftth_odp_used(o.id) AS used,
                 COALESCE((SELECT jsonb_object_agg(c.odp_port, c.customer_code) FROM ftth_customers c WHERE c.odp_id = o.id AND c.odp_port IS NOT NULL), '{}') AS ports
-           FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE a.olt_id = $1 AND o.name = ANY($2::text[])`, [oltId, names]);
+           FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE (a.olt_id = $1 OR a.olt_id IS NULL) AND o.name = ANY($2::text[]) ORDER BY a.olt_id NULLS FIRST`, [oltId, names]);
     const onus = await select(db,
         `SELECT u.onu_index, u.odp_id, d.name AS odp_name, c.customer_code
            FROM onus u LEFT JOIN odps d ON d.id = u.odp_id
            LEFT JOIN ftth_customers c ON c.olt_id = u.olt_id AND c.onu_index = u.onu_index
           WHERE u.olt_id = $1 AND u.onu_index = ANY($2::text[])`, [oltId, indexes]);
-    const areas = await select(db, `SELECT name FROM olt_areas WHERE olt_id = $1`, [oltId]);
+    const areas = await select(db, `SELECT name FROM olt_areas WHERE (olt_id = $1 OR olt_id IS NULL)`, [oltId]);
     return {
         codes: new Set(codes.map(x => x.customer_code)),
         areas: new Set(areas.map(x => x.name)),

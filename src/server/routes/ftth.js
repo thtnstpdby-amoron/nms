@@ -23,6 +23,8 @@ const ftthAssetService = require('../../services/ftthAssetService.js');
 const { createFtthAssetRouter } = require('./ftthAssets.js');
 const { createFtthTraceExportRouter } = require('./ftthTraceExport.js');
 const { createFtthImportRouter } = require('./ftthImport.js');
+const { createNetworkItemRouter } = require('./networkItems.js');
+const networkItems = require('../../services/networkItemService.js');
 
 // The map shows the network of the user's areas to every role; the OLT itself
 // (name, PON ports, serials) only to those who work with OLTs.
@@ -103,28 +105,52 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
     // Which ONU hangs on which ODP: the links made in Topology, and for the
     // other ONUs the ODP of the client who uses them.
     function allLinks(links, customers) {
-        const out = links.map(l => ({ onuIndex: String(l.onu_index), odpId: l.odp_id }));
-        const known = new Set(out.map(l => l.onuIndex));
+        const key = (oltId, onuIndex) => `${oltId}|${onuIndex}`;
+        const out = links.map(l => ({ oltId: l.olt_id, onuIndex: String(l.onu_index), odpId: l.odp_id }));
+        const known = new Set(out.map(l => key(l.oltId, l.onuIndex)));
         for (const c of customers) {
-            if (c.onuIndex && c.odpId && !known.has(String(c.onuIndex))) out.push({ onuIndex: String(c.onuIndex), odpId: c.odpId });
+            if (c.onuIndex && c.odpId && !known.has(key(c.oltId, c.onuIndex))) out.push({ oltId: c.oltId, onuIndex: String(c.onuIndex), odpId: c.odpId });
         }
         return out;
     }
 
-    async function networkOf(olt) {
-        const [areas, odps, links] = await Promise.all([
-            ftthService.listAreasForOlt(olt.id),
-            ftthService.listOdpsForOlt(olt.id),
-            ftthService.listOdpAssignments(olt.id)
-        ]);
-        // Phase 2B assets, only when the 2B schema is installed.
+    // The network this user sees, of one OLT or of all of them (only = null).
+    // Boxes without an OLT yet are always part of it. oltIds: the OLTs a box
+    // serves, as far as the user may know them; oltId: the first of them.
+    async function networkOf(session, only) {
+        const mine = only ? [only] : oltStore.getOlts().filter(o => canAccessOlt(session, o));
+        const ids = new Set(mine.map(o => o.id));
+        const oltId = only?.id ?? null;
         const installed = await ftthSchema.isInstalled();
-        const assets = installed ? await ftthAssetService.listForMap(olt.id) : null;
+        const [areas, odps, links, assets, customers, points, cables] = await Promise.all([
+            ftthService.listAreas(oltId),
+            ftthService.listOdps(oltId),
+            ftthService.listOdpAssignments([...ids]),
+            installed ? ftthAssetService.listForMap(oltId) : { otbs: [], odcs: [] },
+            installed ? ftthAssetService.listCustomers([...ids]) : [],
+            installed ? networkItems.listPoints() : [],
+            installed ? networkItems.listCables() : []
+        ]);
+        const sees = (olts) => roles.inScopeOfAny(session, olts, oltStore.findOlt);
+        const owners = (olts) => { const mineOf = olts.filter(id => ids.has(id)); return { oltId: mineOf[0] ?? null, oltIds: mineOf }; };
+        const boxes = (rows) => rows.filter(r => sees(r.oltIds)).map(r => ({ ...r, ownOltId: r.oltId, ...owners(r.oltIds) }));
+        const visibleOdps = odps.filter(o => sees(o.olts));
+        const otbs = boxes(assets.otbs);
+        const odcs = boxes(assets.odcs);
+        const seenArea = (id) => id == null || !hiddenAreas.has(id);
+        const hiddenAreas = new Set(areas.filter(a => a.olt_id != null && !sees([a.olt_id])).map(a => a.id));
+        const shownPoints = points.filter(p => seenArea(p.areaId));
+        const shown = {
+            otb: new Set(otbs.map(x => x.id)), odc: new Set(odcs.map(x => x.id)),
+            odp: new Set(visibleOdps.map(x => x.id)), point: new Set(shownPoints.map(x => x.id))
+        };
+        const seenEnd = (kind, id) => kind == null || shown[kind].has(id);
         return {
-            areas: areas.map(a => ({ id: a.id, name: a.name, description: a.description ?? null })),
-            odps: odps.map(o => {
+            areas: areas.filter(a => !hiddenAreas.has(a.id)).map(a => ({ id: a.id, name: a.name, code: a.code ?? null, description: a.description ?? null, oltId: a.olt_id })),
+            odps: visibleOdps.map(o => {
                 const state = coordState(o.latitude, o.longitude);
                 return {
+                    ...owners(o.olts),
                     id: o.id,
                     areaId: o.area_id,
                     areaName: o.area_name,
@@ -137,16 +163,16 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
                     // Ports in use as the database counts them (customers + ONUs).
                     usedPorts: Number(o.assigned_count) || 0,
                     assignedCount: Number(o.assigned_count) || 0,
-                    odcId: assets?.odpOdc[o.id] ?? null,
+                    odcId: o.odc_id ?? null,
                     updatedAt: o.updated_at ?? null
                 };
             }),
-            links: allLinks(links, assets?.customers ?? []),
+            links: allLinks(links, customers),
             ftth: { installed },
-            otbs: assets?.otbs ?? [],
-            odcs: assets?.odcs ?? [],
-            customers: assets?.customers ?? [],
-            generatedAt: new Date(now()).toISOString()
+            otbs, odcs, customers,
+            points: shownPoints,
+            // A cable shows when at least one end is visible, or none is known.
+            cables: cables.filter(c => (c.fromKind == null && c.toKind == null) || (c.fromKind && seenEnd(c.fromKind, c.fromId)) || (c.toKind && seenEnd(c.toKind, c.toId)))
         };
     }
 
@@ -166,25 +192,18 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
         const olt = loadOlt(req, res);
         if (!olt) return;
         try {
-            res.json({ olt: oltFields(req.session, olt), ...permissions(req.session), ...await networkOf(olt), generatedAt: new Date(now()).toISOString() });
+            res.json({ olt: oltFields(req.session, olt), ...permissions(req.session), ...await networkOf(req.session, olt), generatedAt: new Date(now()).toISOString() });
         } catch (err) {
             console.error(err);
             res.status(500).json({ error: 'Failed to load map data.' });
         }
     });
 
-    // The same for every OLT of the user in one answer: each row has its oltId.
+    // The same for every OLT of the user in one answer.
     router.get('/map', requireApiAuth, async (req, res) => {
         try {
             const olts = oltStore.getOlts().filter(o => canAccessOlt(req.session, o));
-            const all = { areas: [], odps: [], links: [], otbs: [], odcs: [], customers: [] };
-            let installed = true;
-            for (const olt of olts) {
-                const net = await networkOf(olt);
-                installed = net.ftth.installed;
-                for (const key of Object.keys(all)) for (const row of net[key]) all[key].push({ oltId: olt.id, ...row });
-            }
-            res.json({ olts: olts.map(o => oltFields(req.session, o)), ...permissions(req.session), ...all, ftth: { installed }, generatedAt: new Date(now()).toISOString() });
+            res.json({ olts: olts.map(o => oltFields(req.session, o)), ...permissions(req.session), ...await networkOf(req.session, null), generatedAt: new Date(now()).toISOString() });
         } catch (err) {
             console.error(err);
             res.status(500).json({ error: 'Failed to load map data.' });
@@ -211,6 +230,9 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
 
     // Phase 2B-3c: CSV import (preview without writing, then all-or-nothing).
     router.use(createFtthImportRouter({ oltStore, getOltConnection, canAccessOlt, canEditTopology, now }));
+
+    // Poles, closures and other points, cables, and the import of map files.
+    router.use(createNetworkItemRouter({ oltStore, canEditTopology, now }));
 
     return router;
 }

@@ -63,7 +63,7 @@ Every page is native; the app contains no web pages.
 | `Clients.kt` | Clients, plans, payments |
 | `WorkScreens.kt`, `PhotoProvider.kt` | Problems, jobs, photos of a job |
 | `MapScreens.kt`, `MapView.kt`, `Sheet.kt` | FTTH map, its drawer, the place picker |
-| `PlaceScreens.kt` | OTB, ODC, ODP, topology of all OLTs, CSV |
+| `PlaceScreens.kt` | OTB, ODPD, ODC, ODP, closures, poles, topology of all OLTs, CSV. KMZ files are imported on the web page only |
 | `AlertService.kt` | Alerts in the background |
 | `Live.kt`, `Api.kt`, `Models.kt` | WebSocket, REST calls, data |
 | `Settings.kt`, `res/raw/id.txt` | Theme, language, Indonesian texts |

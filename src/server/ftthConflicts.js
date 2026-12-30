@@ -29,6 +29,7 @@ async function describeFtthError(err, ctx = {}) {
     if (err.code === '23505') {
         if (c === 'ftth_otbs_olt_code_key') return { status: 409, body: { error: `An OTB with code ${q(ctx.code)} already exists on this OLT. Use another code. Nothing was saved.`, code: 'CODE_TAKEN' } };
         if (c === 'ftth_odcs_olt_code_key') return { status: 409, body: { error: `An ODC with code ${q(ctx.code)} already exists on this OLT. Use another code. Nothing was saved.`, code: 'CODE_TAKEN' } };
+        if (c === 'uq_ftth_otbs_free_code' || c === 'uq_ftth_odcs_free_code') return { status: 409, body: { error: `${c.includes('otbs') ? 'An OTB' : 'An ODC'} with code ${q(ctx.code)} and without an OLT already exists. Use another code. Nothing was saved.`, code: 'CODE_TAKEN' } };
         if (c === 'ftth_customers_code_key') return { status: 409, body: { error: `Customer code ${q(ctx.customerCode)} is already in use. Customer codes are unique across all OLTs. Nothing was saved.`, code: 'CODE_TAKEN' } };
         if (c === 'uq_ftth_customers_odp_port') {
             const holder = await one(
@@ -73,7 +74,7 @@ async function describeFtthError(err, ctx = {}) {
                 },
             };
         }
-        if (c === 'ftth_odcs_otb_fkey') return { status: 400, body: { error: 'The selected OTB does not exist or belongs to another OLT. Nothing was saved.', code: 'OTB_NOT_FOUND', details: { field: 'otbId' } } };
+        if (c === 'ftth_odcs_otb_fkey') return { status: 400, body: { error: 'The selected OTB does not exist. Nothing was saved.', code: 'OTB_NOT_FOUND', details: { field: 'otbId' } } };
         if (c === 'odps_odc_id_fkey' && ctx.op === 'delete') {
             const list = await listOdpsOfOdc(ctx.id).catch(() => ({ total: 0, odps: [] }));
             return {
@@ -86,6 +87,7 @@ async function describeFtthError(err, ctx = {}) {
             };
         }
         if (c === 'odps_odc_id_fkey') return { status: 400, body: { error: 'The selected ODC does not exist. Nothing was saved.', code: 'ODC_NOT_FOUND', details: { field: 'odcId' } } };
+        if (c.endsWith('_area_id_fkey')) return { status: 400, body: { error: 'The selected area does not exist. Nothing was saved.', code: 'AREA_NOT_FOUND', details: { field: 'areaId' } } };
         if (c === 'ftth_customers_onu_fkey') return { status: 400, body: { error: `ONU ${ctx.onuIndex} is not in the ONU list of this OLT. Choose an ONU from the list. Nothing was saved.`, code: 'ONU_NOT_FOUND', details: { field: 'onuIndex' } } };
         if (c === 'ftth_customers_odp_id_fkey') return { status: 400, body: { error: 'The selected ODP does not exist. Nothing was saved.', code: 'ODP_NOT_FOUND', details: { field: 'odpId' } } };
     }

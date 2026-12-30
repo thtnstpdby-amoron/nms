@@ -13,9 +13,24 @@ export const SEARCH_RADII = [100, 250, 500, 1000];
 export const DEFAULT_RADIUS = 250;
 
 export const OTB_TYPES = {
+    odpd: 'ODPD',
     rack_mount: 'Rack mount', wall_mount: 'Wall mount', pole_mount: 'Pole mount',
     outdoor_cabinet: 'Outdoor cabinet', joint_closure: 'Joint closure', other: 'Other'
 };
+/** An ODPD is kept as an OTB with its own type: same place in the network. */
+export const otbLabel = (t) => (t?.otbType === 'odpd' ? 'ODPD' : 'OTB');
+
+export const POINT_KINDS = {
+    closure: { label: 'Closure', many: 'Closures' },
+    pop: { label: 'Server (POP)', many: 'Servers (POP)' },
+    pole: { label: 'Pole', many: 'Poles' },
+    slack: { label: 'Cable slack', many: 'Cable slack' },
+    other: { label: 'Other', many: 'Other' }
+};
+export const pointLabel = (p) => (p.kind === 'other' && p.typeLabel) || (POINT_KINDS[p.kind]?.label ?? p.kind);
+/** Small and many: drawn only when the map is close. */
+export const SMALL_POINTS = new Set(['pole', 'slack']);
+
 export const ASSET_STATUS = {
     planned: { label: 'Planned', tone: 'info' },
     active: { label: 'Active', tone: 'success' },
@@ -38,7 +53,7 @@ export const SERVICE_STATUS = {
     terminated: { label: 'Terminated', tone: 'danger' }
 };
 
-export const DEFAULT_ASSET_LAYERS = { otb: true, odc: true, customer: true };
+export const DEFAULT_ASSET_LAYERS = { otb: true, odc: true, customer: true, closure: true, pop: true, pole: true, slack: true, other: true, cable: true };
 
 export function formatDistance(m) {
     if (typeof m !== 'number' || !Number.isFinite(m)) return '—';
@@ -82,9 +97,13 @@ export function buildAssetModel(mapData) {
     const otbs = (mapData?.otbs ?? []).map(withCoords);
     const odcs = (mapData?.odcs ?? []).map(withCoords);
     const customers = (mapData?.customers ?? []).map(withCoords);
+    const points = (mapData?.points ?? []).map(withCoords);
+    const cables = mapData?.cables ?? [];
     return {
         installed: mapData?.ftth?.installed === true,
-        otbs, odcs, customers,
+        otbs, odcs, customers, points, cables,
+        pointById: new Map(points.map(p => [p.id, p])),
+        cableById: new Map(cables.map(c => [c.id, c])),
         otbById: new Map(otbs.map(o => [o.id, o])),
         odcById: new Map(odcs.map(o => [o.id, o])),
         customerById: new Map(customers.map(c => [c.id, c])),
@@ -111,16 +130,20 @@ export function searchAssets(assets, query, limit = 50) {
     for (const c of assets.customers) {
         if ([c.customerCode, c.name, c.onuIndex, c.odpName].some(v => norm(v).includes(q))) hits.push({ kind: 'customer', id: c.id, item: c });
     }
+    for (const p of assets.points ?? []) if ([p.name, p.areaName, pointLabel(p)].some(v => norm(v).includes(q))) hits.push({ kind: 'point', id: p.id, item: p });
+    for (const c of assets.cables ?? []) if ([c.name, c.cableType].some(v => norm(v).includes(q))) hits.push({ kind: 'cable', id: c.id, item: c });
     return hits.slice(0, limit);
 }
 
 // Which assets are drawn.
 export function visibleAssets(assets, layers = DEFAULT_ASSET_LAYERS) {
-    if (!assets?.installed) return { otbs: [], odcs: [], customers: [] };
+    if (!assets?.installed) return { otbs: [], odcs: [], customers: [], points: [], cables: [] };
     return {
         otbs: layers.otb ? assets.otbs.filter(o => o.hasCoords) : [],
         odcs: layers.odc ? assets.odcs.filter(o => o.hasCoords) : [],
         customers: layers.customer ? assets.customers.filter(c => c.hasCoords) : [],
+        points: (assets.points ?? []).filter(p => layers[p.kind] !== false && p.hasCoords),
+        cables: layers.cable !== false ? (assets.cables ?? []).filter(c => c.path?.length > 1) : [],
     };
 }
 
@@ -138,8 +161,10 @@ export function formPayload(values, spec) {
     return out;
 }
 
-export const OTB_FIELDS = { code: 'text', name: 'text', otbType: 'text', address: 'text', latitude: 'number', longitude: 'number', coreCapacity: 'number', coresUsed: 'number', status: 'text', description: 'text', notes: 'text' };
-export const ODC_FIELDS = { code: 'text', name: 'text', otbId: 'number', address: 'text', latitude: 'number', longitude: 'number', capacityPorts: 'number', splitterConfig: 'text', status: 'text', description: 'text', notes: 'text' };
+export const POINT_FIELDS = { kind: 'text', name: 'text', typeLabel: 'text', areaId: 'number', latitude: 'number', longitude: 'number', notes: 'text' };
+export const CABLE_FIELDS = { name: 'text', cableType: 'text', coreCount: 'number', from: 'text', to: 'text', notes: 'text' };
+export const OTB_FIELDS = { oltId: 'text', areaId: 'number', code: 'text', name: 'text', otbType: 'text', address: 'text', latitude: 'number', longitude: 'number', coreCapacity: 'number', coresUsed: 'number', status: 'text', description: 'text', notes: 'text' };
+export const ODC_FIELDS = { oltId: 'text', areaId: 'number', code: 'text', name: 'text', otbId: 'number', address: 'text', latitude: 'number', longitude: 'number', capacityPorts: 'number', splitterConfig: 'text', status: 'text', description: 'text', notes: 'text' };
 export const ODP_FIELDS = { name: 'text', description: 'text', latitude: 'number', longitude: 'number', splitterPorts: 'number', odcId: 'number' };
 export const CUSTOMER_FIELDS = {
     customerCode: 'text', name: 'text', phone: 'text', address: 'text', latitude: 'number', longitude: 'number',

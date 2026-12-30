@@ -30,7 +30,9 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/areas/manage` | Create or update an area. |
 | DELETE | `/api/areas/manage/:id` | Delete an area. |
 | GET/PUT | `/api/topology/olts/:oltId/routers` | Router-to-OLT topology links. |
-| GET/POST/DELETE | `/api/topology/olts/:oltId/areas`, `/api/topology/areas/:id` | OLT-to-area links. |
+| GET/POST | `/api/topology/olts/:oltId/areas` | Areas of an OLT (`?free=1`: also those without an OLT). |
+| POST | `/api/topology/areas` | Add an area without an OLT. |
+| PATCH/DELETE | `/api/topology/areas/:id` | Change or delete an area; `oltId` (or `null`) fixes or frees its OLT. |
 | GET/POST/DELETE | `/api/topology/areas/:areaId/odps`, `/api/topology/odps/:id` | ODP (distribution point) management. |
 | GET | `/api/topology/olts/:oltId/onus`, `/api/topology/odps/:odpId/onus` | ONUs by OLT or by ODP. |
 | POST | `/api/topology/olts/:oltId/onus/bulk-assign` | Bulk-assign ONUs to an ODP. |
@@ -55,6 +57,11 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/ftth/olts/:oltId/customers` | Add a client. |
 | GET/PATCH/DELETE | `/api/ftth/customers/:id` | The stored data of a client, for the form. Technicians cannot change it. |
 | GET | `/api/ftth/map`, `/api/ftth/live` | The fibre network of all OLTs in the caller's areas, and the state of its devices. |
+| POST/PATCH/DELETE | `/api/ftth/otbs`, `/odcs`, `/otbs/:id`, `/odcs/:id` | OTB (also `otbType: "odpd"`) and ODC. `oltId` is optional: without it the clients decide. |
+| POST/PATCH/DELETE | `/api/ftth/points`, `/api/ftth/points/:id` | Closures, poles, servers (POP), cable slack, others (SA(HAL), lead technicians). |
+| PATCH/DELETE | `/api/ftth/cables/:id` | Change or delete an imported cable (SA(HAL), lead technicians). |
+| POST | `/api/ftth/import-map/preview` | The `.kmz` or `.kml` file itself as the body (20 MB). Saves nothing; answers a `token` and what would be added. |
+| POST | `/api/ftth/import-map/plan`, `/commit`, `/discard` | `{token, options}`: the same preview with other choices; save everything or nothing; forget the file. |
 | GET | `/api/problems` | Unreachable OLTs and ONUs with LOS, weak signal, offline or no power, with their client (SA(HAL), lead technicians). |
 | GET/POST | `/api/jobs` | Beta. Jobs the caller may see (`?mine=1`: own jobs, `?customer=ID`: of one client); create one for a team (SA(HAL)). |
 | POST | `/api/jobs/requests` | Beta. A lead technician asks for a job. |

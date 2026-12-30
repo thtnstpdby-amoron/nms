@@ -34,8 +34,14 @@ import kotlin.math.sinh
 import kotlin.math.tan
 
 class Basemap(val id: String, val label: String, val url: String, val attribution: String, val nativeZoom: Int)
-class Marker(val key: String, val lat: Double, val lng: Double, val icon: Int, val color: Int, val label: String, val small: Boolean = false)
+class Marker(val key: String, val lat: Double, val lng: Double, val icon: Int, val color: Int, val label: String, val small: Boolean = false, val minZoom: Double = 0.0)
 class MapLine(val fromLat: Double, val fromLng: Double, val toLat: Double, val toLng: Double, val color: Int)
+
+/** A cable: its points are kept in map units, so that drawing is quick. */
+class MapPath(val key: String, points: List<Pair<Double, Double>>, val width: Float) {
+    val xs = DoubleArray(points.size) { Mercator.x(points[it].second) }
+    val ys = DoubleArray(points.size) { Mercator.y(points[it].first) }
+}
 
 /** Positions on the world map as 0..1, like the map tiles use them (Web Mercator). */
 object Mercator {
@@ -54,6 +60,9 @@ class MapView(private val ui: Ui) : View(ui.c) {
         set(value) { field = value; invalidate() }
     var lines: List<MapLine> = emptyList()
         set(value) { field = value; invalidate() }
+    var paths: List<MapPath> = emptyList()
+        set(value) { field = value; invalidate() }
+    var onPath: (String) -> Unit = {}
     var selected: String? = null
         set(value) { field = value; invalidate() }
     var myPosition: Pair<Double, Double>? = null
@@ -157,13 +166,42 @@ class MapView(private val ui: Ui) : View(ui.c) {
         onPlace?.let { return it(Mercator.lat(cy + (y - height / 2) / scale), Mercator.lng(cx + (x - width / 2) / scale)) }
         val hit = drawn.minByOrNull { hypot(it.first - x, it.second - y) }?.takeIf { hypot(it.first - x, it.second - y) < 30 * density }
         when {
-            hit == null -> onTap(null)
+            hit == null -> pathAt(x, y).let { if (it == null) onTap(null) else onPath(it.key) }
             hit.third.size == 1 || zoom >= MAX_ZOOM - .5 -> onTap(hit.third[0])
             else -> { fit(hit.third.map { it.lat to it.lng }) }
         }
     }
 
+    /** The cable under the finger. */
+    private fun pathAt(x: Float, y: Float): MapPath? {
+        var best: MapPath? = null
+        var closest = 14.0 * density
+        for (p in paths) for (i in 1 until p.xs.size) {
+            val ax = sx(p.xs[i - 1]).toDouble(); val ay = sy(p.ys[i - 1]).toDouble()
+            val dx = sx(p.xs[i]) - ax; val dy = sy(p.ys[i]) - ay
+            val length = dx * dx + dy * dy
+            val t = if (length == 0.0) 0.0 else (((x - ax) * dx + (y - ay) * dy) / length).coerceIn(0.0, 1.0)
+            val d = hypot(ax + t * dx - x, ay + t * dy - y)
+            if (d < closest) { closest = d; best = p }
+        }
+        return best
+    }
+
     // ---- drawing
+
+    private val shape = android.graphics.Path()
+    private fun drawPaths(canvas: Canvas) {
+        paint.strokeJoin = Paint.Join.ROUND
+        val left = cx - width / scale; val right = cx + width / scale; val top = cy - height / scale; val bottom = cy + height / scale
+        for (p in paths) {
+            if (p.xs.isEmpty() || p.xs.all { it < left } || p.xs.all { it > right } || p.ys.all { it < top } || p.ys.all { it > bottom }) continue
+            shape.reset()
+            for (i in p.xs.indices) { val x = sx(p.xs[i]); val y = sy(p.ys[i]); if (i == 0) shape.moveTo(x, y) else shape.lineTo(x, y) }
+            val on = selected == "cable/" + p.key
+            paint.strokeWidth = (p.width + 2f) * density; paint.color = 0xB3FFFFFF.toInt(); canvas.drawPath(shape, paint)
+            paint.strokeWidth = (if (on) p.width + 1.5f else p.width) * density; paint.color = if (on) 0xFFEA580C.toInt() else 0xFF0284C7.toInt(); canvas.drawPath(shape, paint)
+        }
+    }
 
     private fun sx(x: Double) = (width / 2 + (x - cx) * scale).toFloat()
     private fun sy(y: Double) = (height / 2 + (y - cy) * scale).toFloat()
@@ -172,6 +210,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
         canvas.drawColor(ui.colors.field)
         basemap?.let { drawTiles(canvas, it) }
         paint.style = Paint.Style.STROKE
+        drawPaths(canvas)
         for (l in lines) {
             val a = sx(Mercator.x(l.fromLng)); val b = sy(Mercator.y(l.fromLat)); val c = sx(Mercator.x(l.toLng)); val d = sy(Mercator.y(l.toLat))
             paint.strokeWidth = 5 * density; paint.color = 0xB3FFFFFF.toInt(); canvas.drawLine(a, b, c, d, paint)
@@ -192,6 +231,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
         drawn.clear()
         val edge = 40 * density
         val visible = markers.mapNotNull { m ->
+            if (zoom < m.minZoom && m.key != selected) return@mapNotNull null
             val x = sx(Mercator.x(m.lng)); val y = sy(Mercator.y(m.lat))
             if (x < -edge || y < -edge || x > width + edge || y > height + edge) null else Triple(x, y, m)
         }

@@ -10,7 +10,9 @@
 
 const { validPair } = require('../utils/geo.js');
 
-const OTB_TYPES = ['rack_mount', 'wall_mount', 'pole_mount', 'outdoor_cabinet', 'joint_closure', 'other'];
+const OTB_TYPES = ['odpd', 'rack_mount', 'wall_mount', 'pole_mount', 'outdoor_cabinet', 'joint_closure', 'other'];
+const POINT_KINDS = ['closure', 'pole', 'pop', 'slack', 'other'];
+const CABLE_ENDS = ['otb', 'odc', 'odp', 'point'];
 const ASSET_STATUSES = ['planned', 'active', 'maintenance', 'decommissioned'];
 const INSTALLATION_STATUSES = ['survey', 'waiting_installation', 'ready_to_install', 'installed', 'active', 'inactive'];
 const SERVICE_STATUSES = ['not_started', 'active', 'suspended', 'terminated'];
@@ -102,12 +104,49 @@ const f = (keys, read) => ({ keys: Array.isArray(keys) ? keys : [keys], read });
 const COORDS = f(['latitude', 'longitude'], coords);
 const id = (key, label) => f(key, (b) => ({ [key]: int(b, key, label, { min: 1, max: 2147483647 }) }));
 
+const AREA = f('areaId', (b) => ({ area_id: int(b, 'areaId', 'Area', { min: 1, max: 2147483647 }) }));
+
+// Pole, closure, server, cable slack or another thing with a position.
+function parsePoint(body, { partial = false } = {}) {
+    const r = run(body, partial, [
+        f('kind', (b) => ({ kind: oneOf(b, 'kind', 'Type', POINT_KINDS) })),
+        f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
+        f('typeLabel', (b) => ({ type_label: text(b, 'typeLabel', 'Type name', { max: 64 }) })),
+        AREA, COORDS,
+        f('notes', (b) => ({ notes: text(b, 'notes', 'Notes', { max: 4000 }) })),
+    ]);
+    if (r.ok && r.value.kind === null) return { ok: false, field: 'kind', error: 'Type is required.' };
+    if (r.ok && r.value.latitude === null) return { ok: false, field: 'latitude', error: 'A location is required.' };
+    return r;
+}
+
+// The end of a cable: "odc:12", or empty.
+function cableEnd(b, key, label) {
+    if (blank(b[key])) return { [`${key}_kind`]: null, [`${key}_id`]: null };
+    const m = /^(otb|odc|odp|point):([1-9][0-9]{0,9})$/.exec(String(b[key]));
+    if (!m || Number(m[2]) > 2147483647) throw new Invalid(key, `${label} must be a box of the network.`);
+    return { [`${key}_kind`]: m[1], [`${key}_id`]: Number(m[2]) };
+}
+
+// The line itself comes from the map file; the rest can be edited.
+function parseCable(body) {
+    return run(body, true, [
+        f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
+        f('cableType', (b) => ({ cable_type: text(b, 'cableType', 'Cable type', { max: 64 }) })),
+        f('coreCount', (b) => ({ core_count: int(b, 'coreCount', 'Cores', { min: 1, max: 1000 }) })),
+        f('from', (b) => cableEnd(b, 'from', 'From')),
+        f('to', (b) => cableEnd(b, 'to', 'To')),
+        f('notes', (b) => ({ notes: text(b, 'notes', 'Notes', { max: 4000 }) })),
+    ]);
+}
+
 function parseOtb(body, { partial = false } = {}) {
     const r = run(body, partial, [
         f('code', (b) => ({ code: text(b, 'code', 'Code', { required: true, max: 64 }) })),
         f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
         f('otbType', (b) => ({ otb_type: oneOf(b, 'otbType', 'Type', OTB_TYPES) })),
         f('address', (b) => ({ address: text(b, 'address', 'Address', { max: 500 }) })),
+        AREA,
         COORDS,
         f('coreCapacity', (b) => ({ core_capacity: int(b, 'coreCapacity', 'Core capacity', { min: 1, max: 1000 }) })),
         f('coresUsed', (b) => ({ cores_used: int(b, 'coresUsed', 'Cores used', { min: 0, max: 1000 }) })),
@@ -128,6 +167,7 @@ function parseOdc(body, { partial = false } = {}) {
         f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
         id('otbId', 'OTB'),
         f('address', (b) => ({ address: text(b, 'address', 'Address', { max: 500 }) })),
+        AREA,
         COORDS,
         f('capacityPorts', (b) => ({ capacity_ports: int(b, 'capacityPorts', 'Output ports', { min: 1, max: 1024 }) })),
         f('splitterConfig', (b) => ({ splitter_config: text(b, 'splitterConfig', 'Splitter configuration', { max: 64 }) })),
@@ -219,6 +259,7 @@ function parseNearest(query) {
 }
 
 module.exports = {
+    POINT_KINDS, CABLE_ENDS, parsePoint, parseCable,
     OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE, BILLING_FIELDS,
     parseOtb, parseOdc, parseOdp, parseCustomer, parseNearest,
 };

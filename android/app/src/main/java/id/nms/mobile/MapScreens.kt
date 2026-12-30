@@ -16,22 +16,33 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import org.json.JSONObject
 
-/** The four kinds of places in the fibre network. */
+/** The kinds of places in the fibre network. POINT: closures, poles, servers, cable slack and others. */
 enum class Asset(val path: String, val icon: Int) {
-    OTB("otbs", R.drawable.ic_server), ODC("odcs", R.drawable.ic_layers), ODP("odps", R.drawable.ic_network), CUSTOMER("customers", R.drawable.ic_home);
+    OTB("otbs", R.drawable.ic_server), ODC("odcs", R.drawable.ic_layers), ODP("odps", R.drawable.ic_network), CUSTOMER("customers", R.drawable.ic_home), POINT("points", R.drawable.ic_circle);
 
     val kind get() = name.lowercase()
-    val label get() = if (this == CUSTOMER) tr("Client") else name
+    val label get() = when (this) { CUSTOMER -> tr("Client"); POINT -> tr("Closures and poles"); else -> name }
+    /** What this one is: an ODPD is kept as an OTB, and points have a type of their own. */
+    fun labelOf(o: JSONObject) = when (this) { OTB -> if (o.optString("otbType") == "odpd") "ODPD" else name; POINT -> o.str("typeLabel") ?: optionLabel(o.optString("kind")); else -> label }
+    fun iconOf(o: JSONObject) = if (this != POINT) icon else when (o.optString("kind")) { "pop" -> R.drawable.ic_server; "closure" -> R.drawable.ic_link; "slack" -> R.drawable.ic_rotate; "pole" -> R.drawable.ic_circle; else -> R.drawable.ic_map_pin }
+    /** Many and small: only shown when the map is close. */
+    fun isSmall(o: JSONObject) = this == POINT && o.optString("kind") in listOf("pole", "slack")
 }
 
 fun JSONObject.place(): Pair<Double, Double>? { val a = num("latitude"); val b = num("longitude"); return if (a != null && b != null) a to b else null }
 
 /**
  * The fibre network of all OLTs of the user, or of one: what the map and the
- * topology pages show. Every row has its `oltId`; ONU numbers repeat between OLTs.
+ * topology pages show. A box can serve no OLT yet, one, or several (`oltIds`):
+ * its clients decide. ONU numbers repeat between OLTs.
  */
 class Network(private val data: JSONObject, live: JSONObject, private val only: String? = null) {
-    private fun rows(key: String) = data.optJSONArray(key).map { it }.filter { only == null || it.optString("oltId") == only }
+    private fun rows(key: String) = data.optJSONArray(key).map { it }.filter { only == null || free(it) || serves(it, only) }
+    private fun oltIds(o: JSONObject) = if (o.has("oltIds")) o.optJSONArray("oltIds").strings() else listOfNotNull(o.str("oltId"))
+    fun serves(o: JSONObject, olt: String) = olt in oltIds(o)
+    /** Belongs to no OLT yet. */
+    fun free(o: JSONObject) = oltIds(o).isEmpty()
+    fun oltNames(o: JSONObject) = oltIds(o).mapNotNull(::oltName).joinToString().ifEmpty { null }
 
     val olts = data.optJSONArray("olts").map { it }.filter { only == null || it.optString("id") == only }
     val areas = rows("areas")
@@ -43,24 +54,28 @@ class Network(private val data: JSONObject, live: JSONObject, private val only: 
     val stale = states.filter { it.optJSONObject("link")?.optBoolean("fresh") != true }.map { it.optString("oltId") }
     private val health = states.flatMap { o -> o.optJSONArray("onus").map { "${o.optString("oltId")}|${it.optString("index")}" to it.optString("health") } }.toMap()
     private val links = rows("links")
-    private val onusOf = links.groupBy({ it.optLong("odpId") }, { it.optString("onuIndex") })
+    private val onusOf = links.groupBy({ it.optLong("odpId") }, { it.optString("oltId") to it.optString("onuIndex") })
     private val lists = Asset.entries.associateWith { rows(it.path) }
+
+    val cables = data.optJSONArray("cables").map { it }
 
     fun all(a: Asset) = lists[a]!!
     fun find(a: Asset, id: Long) = all(a).find { it.optLong("id") == id }
     fun name(a: Asset, o: JSONObject) = o.str("name") ?: o.str("code") ?: o.str("customerCode") ?: "?"
     fun oltName(id: String) = olts.find { it.optString("id") == id }?.str("name")
+    /** OLT and index of the ONUs on an ODP. */
     fun onus(odp: JSONObject) = onusOf[odp.optLong("id")].orEmpty()
     /** ONUs that hang on no ODP. */
     val withoutOdp: Int = links.map { "${it.optString("oltId")}|${it.optString("onuIndex")}" }.toSet().let { known -> health.keys.count { it !in known } }
 
-    private fun healthOf(o: JSONObject, index: String) = health["${o.optString("oltId")}|$index"] ?: "unknown"
+    private fun healthOf(olt: String, index: String) = health["$olt|$index"] ?: "unknown"
 
-    /** The worst state among the ONUs behind it. */
+    /** The worst state among the ONUs behind it; a point has no state, so its type. */
     fun state(a: Asset, o: JSONObject): String {
         val states = when (a) {
-            Asset.ODP -> onus(o).map { healthOf(o, it) }
-            Asset.CUSTOMER -> listOfNotNull(o.str("onuIndex")?.let { healthOf(o, it) })
+            Asset.ODP -> onus(o).map { (olt, i) -> healthOf(olt, i) }
+            Asset.CUSTOMER -> listOfNotNull(o.str("onuIndex")?.let { healthOf(o.optString("oltId"), it) })
+            Asset.POINT -> return o.str("typeLabel") ?: o.optString("kind")
             else -> return o.str("status") ?: "active"
         }
         return listOf("down", "warning", "unknown", "online").firstOrNull { it in states } ?: "empty"
@@ -68,7 +83,7 @@ class Network(private val data: JSONObject, live: JSONObject, private val only: 
 
     /** The straight lines OTB – ODC – ODP – client. */
     fun parent(a: Asset, o: JSONObject): Pair<Asset, JSONObject>? = when (a) {
-        Asset.OTB -> null
+        Asset.OTB, Asset.POINT -> null
         Asset.ODC -> o.num("otbId")?.let { find(Asset.OTB, it.toLong()) }?.let { Asset.OTB to it }
         Asset.ODP -> o.num("odcId")?.let { find(Asset.ODC, it.toLong()) }?.let { Asset.ODC to it }
         Asset.CUSTOMER -> o.num("odpId")?.let { find(Asset.ODP, it.toLong()) }?.let { Asset.ODP to it }
@@ -77,9 +92,14 @@ class Network(private val data: JSONObject, live: JSONObject, private val only: 
         Asset.OTB -> all(Asset.ODC).filter { it.optLong("otbId", -1) == id }.map { Asset.ODC to it }
         Asset.ODC -> all(Asset.ODP).filter { it.optLong("odcId", -1) == id }.map { Asset.ODP to it }
         Asset.ODP -> all(Asset.CUSTOMER).filter { it.optLong("odpId", -1) == id }.map { Asset.CUSTOMER to it }
-        Asset.CUSTOMER -> emptyList()
+        Asset.CUSTOMER, Asset.POINT -> emptyList()
     }
-    fun area(a: Asset, o: JSONObject): String? = when (a) { Asset.ODP -> o.str("areaName"); Asset.CUSTOMER -> parent(a, o)?.second?.str("areaName"); else -> null }
+    private val joints = cables.flatMap { c -> val (x, y) = listOf("from", "to").map { "${c.str("${it}Kind")}/${c.str("${it}Id")}" }; listOf(x + y, y + x) }.toSet()
+    /** A real cable joins the two; no straight line is needed. */
+    fun joined(a: Asset, o: JSONObject, b: Asset, p: JSONObject) = "${a.kind}/${o.optString("id")}${b.kind}/${p.optString("id")}" in joints
+    /** The name of the box at the end of a cable, or null. */
+    fun end(cable: JSONObject, side: String): String? = cable.str("${side}Kind")?.let { k -> Asset.valueOf(k.uppercase()).let { a -> find(a, cable.optLong("${side}Id"))?.let { name(a, it) } } }
+    fun area(a: Asset, o: JSONObject): String? = if (a == Asset.CUSTOMER) parent(a, o)?.second?.str("areaName") else o.str("areaName")
 
     companion object {
         fun load(s: Session, oltId: String? = null) = Network(Api.call(s, "GET", "/api/ftth/map"), Api.call(s, "GET", "/api/ftth/live"), oltId)
@@ -92,7 +112,7 @@ fun healthLabel(state: String) = when (state) { "online" -> tr("Online"); "down"
 /** The labels of the fixed values the server uses for places and clients. */
 fun optionLabel(v: String): String = when (v) {
     "planned" -> tr("Planned"); "active" -> tr("Active"); "maintenance" -> tr("Maintenance"); "decommissioned" -> tr("Taken out of service")
-    "rack_mount" -> tr("Rack"); "wall_mount" -> tr("Wall"); "pole_mount" -> tr("Pole"); "outdoor_cabinet" -> tr("Outdoor cabinet"); "joint_closure" -> tr("Joint closure"); "other" -> tr("Other")
+    "rack_mount" -> tr("Rack"); "wall_mount" -> tr("Wall"); "pole_mount" -> tr("Pole"); "odpd" -> "ODPD"; "closure" -> tr("Closure"); "pole" -> tr("Pole"); "pop" -> tr("Server (POP)"); "slack" -> tr("Cable slack"); "outdoor_cabinet" -> tr("Outdoor cabinet"); "joint_closure" -> tr("Joint closure"); "other" -> tr("Other")
     "survey" -> tr("Survey"); "waiting_installation" -> tr("Waiting for installation"); "ready_to_install" -> tr("Ready to install"); "installed" -> tr("Installed"); "inactive" -> tr("Inactive")
     "not_started" -> tr("Not started"); "suspended" -> tr("Suspended"); "terminated" -> tr("Terminated"); "unknown" -> tr("Unknown")
     else -> v
@@ -198,7 +218,7 @@ class PickPlaceScreen(app: MainActivity, private val start: Pair<Double, Double>
         chips.removeAllViews()
         chips.addView(ui.chips(listOfNotNull(basemapChip { update() })).apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
         val n = network.value
-        if (n != null) map.markers = Asset.entries.flatMap { a -> n.all(a).mapNotNull { o -> o.place()?.let { Marker("${a.name}/${o.optLong("id")}", it.first, it.second, a.icon, colors.muted, n.name(a, o), small = true) } } }
+        if (n != null) map.markers = Asset.entries.flatMap { a -> n.all(a).filter { !a.isSmall(it) }.mapNotNull { o -> o.place()?.let { Marker("${a.name}/${o.optLong("id")}", it.first, it.second, a.iconOf(o), colors.muted, n.name(a, o), small = true) } } }
         if (placed) return
         // The old place, else where the user stands, else where the network is.
         val at = start ?: near ?: map.myPosition
@@ -215,6 +235,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
 
     private var area: String? = null
     private val hiddenKinds = HashSet<Asset>()
+    private var showCables = true
     private var problems = false
     private var placed = false          // the map was moved to the devices once
     private var drawnFor: Any? = null
@@ -226,7 +247,8 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
     override fun refresh() { super.refresh(); network.load() }
 
 
-    private fun inOlt(o: JSONObject) = oltId == null || o.optString("oltId") == oltId
+    /** Boxes without an OLT yet are always shown. */
+    private fun inOlt(o: JSONObject) = oltId.let { olt -> olt == null || network.value?.let { it.free(o) || it.serves(o, olt) } != false }
 
     override fun actions() = listOfNotNull(
         Action(R.drawable.ic_topology, tr("Topology")) { app.push(TopologyScreen(app, oltId)) }.takeIf { Roles.canEditTopology(role) },
@@ -240,6 +262,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
 
     override fun create(): View {
         map.onTap = { m -> if (m == null) { if (picked != null) pick(null) else sheet.go(Sheet.At.LOW) } else m.key.split("/").let { pick(Asset.valueOf(it[0]) to it[1].toLong(), move = false) } }
+        map.onPath = { key -> network.value?.let { n -> n.cables.find { it.optString("id") == key }?.let { cable(n, it) } } }
         val box = frame()
         box.addView(chips, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = ui.dp(8) })
         box.addView(sheet, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { topMargin = ui.dp(56) })
@@ -255,20 +278,21 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         draw()
     }
 
-    private fun visible(a: Asset, o: JSONObject, n: Network) = inOlt(o) && (area == null || a == Asset.OTB || a == Asset.ODC || n.area(a, o) == area) && (!problems || n.state(a, o) in listOf("down", "warning"))
+    private fun visible(a: Asset, o: JSONObject, n: Network) = inOlt(o) && (area == null || n.area(a, o).let { it == area || (it == null && (a == Asset.OTB || a == Asset.ODC)) }) && (!problems || n.state(a, o) in listOf("down", "warning"))
 
     private fun draw() {
         showBasemap()
         drawChips()
         val n = network.value ?: return showSheet()
         val shown = Asset.entries.filter { it !in hiddenKinds }.flatMap { a -> n.all(a).filter { visible(a, it, n) }.map { a to it } }
-        map.markers = shown.mapNotNull { (a, o) -> o.place()?.let { Marker("${a.name}/${o.optLong("id")}", it.first, it.second, a.icon, colors.health(n.state(a, o)), n.name(a, o), small = a == Asset.CUSTOMER) } }
+        map.markers = shown.mapNotNull { (a, o) -> o.place()?.let { Marker("${a.name}/${o.optLong("id")}", it.first, it.second, a.iconOf(o), if (a == Asset.POINT) colors.muted else colors.health(n.state(a, o)), n.name(a, o), small = a == Asset.CUSTOMER || a == Asset.POINT, minZoom = if (a.isSmall(o)) 16.0 else 0.0) } }
+        map.paths = if (!showCables) emptyList() else n.cables.map { c -> MapPath(c.optString("id"), c.optJSONArray("path").let { p -> (0 until (p?.length() ?: 0)).map { i -> p!!.getJSONArray(i).let { it.getDouble(0) to it.getDouble(1) } } }, if ((c.num("coreCount") ?: 0.0) >= 12) 4f else 2.5f) }
         val keys = map.markers.map { it.key }.toSet()
         map.lines = shown.mapNotNull { (a, o) ->
             val (pa, p) = n.parent(a, o) ?: return@mapNotNull null
             val from = p.place() ?: return@mapNotNull null
             val to = o.place() ?: return@mapNotNull null
-            if ("${pa.name}/${p.optLong("id")}" !in keys) null else MapLine(from.first, from.second, to.first, to.second, colors.health(n.state(a, o)))
+            if ("${pa.name}/${p.optLong("id")}" !in keys || (showCables && n.joined(a, o, pa, p))) null else MapLine(from.first, from.second, to.first, to.second, colors.health(n.state(a, o)))
         }
         showSheet()
         if (placed || map.markers.isEmpty()) return
@@ -287,19 +311,19 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
                 ui.menu(v, listOf(Item(tr("All OLTs"), R.drawable.ic_olt, selected = oltId == null) { oltId = null; placed = false; changed() }) + olts.map { o -> Item(o.optString("name"), R.drawable.ic_olt, selected = o.optString("id") == oltId) { oltId = o.optString("id"); area = null; placed = false; changed() } })
             },
             basemapChip { draw() },
-            ui.chip(tr("Layers"), hiddenKinds.isNotEmpty(), chevron = true) { v -> ui.menu(v, Asset.entries.map { a -> Item(a.label, a.icon, selected = a !in hiddenKinds) { if (!hiddenKinds.remove(a)) hiddenKinds += a; picked = null; draw() } }) },
+            ui.chip(tr("Layers"), hiddenKinds.isNotEmpty() || !showCables, chevron = true) { v -> ui.menu(v, Asset.entries.map { a -> Item(a.label, a.icon, selected = a !in hiddenKinds) { if (!hiddenKinds.remove(a)) hiddenKinds += a; picked = null; draw() } } + Item(tr("Cables"), R.drawable.ic_topology, selected = showCables) { showCables = !showCables; draw() }) },
             ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> ui.menu(v, listOf(Item(tr("All areas"), selected = area == null) { area = null; changed() }) + n?.areas.orEmpty().filter(::inOlt).map { it.optString("name") }.distinct().sorted().map { a -> Item(a, selected = area == a) { area = a; changed() } }) },
             ui.chip(tr("Only problems"), problems) { problems = !problems; changed() },
-            addable(n).takeIf { it.isNotEmpty() }?.let { kinds -> ui.chip("+ " + tr("Add"), false) { v -> ui.menu(v, kinds.map { a -> Item(a.label, a.icon) { add(v, n!!, a) } }) } }
+            addable(n).takeIf { it.isNotEmpty() }?.let { kinds -> ui.chip("+ " + tr("Add"), false) { v -> ui.menu(v, kinds.map { a -> Item(a.label, a.icon) { add(a) } }) } }
         )).apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
     }
     private fun addable(n: Network?) = if (n == null) emptyList() else Asset.entries.filter { if (it == Asset.CUSTOMER) n.canEditClients else n.canEdit && (it == Asset.ODP || n.installed) }
 
     /** First the place, then the form. */
-    private fun add(anchor: View, n: Network, a: Asset) {
+    private fun add(a: Asset) {
         val near = map.centerLat to map.centerLng
         fun place(then: (Pair<Double, Double>) -> Unit) = app.push(PickPlaceScreen(app, null, near) { lat, lng -> app.back(); then(lat to lng) })
-        if (a == Asset.CUSTOMER) place { clientForm(app, null, it) } else withOlt(app, anchor, n, oltId) { olt -> place { assetForm(app, olt, a, json("latitude" to it.first, "longitude" to it.second)) } }
+        place { if (a == Asset.CUSTOMER) clientForm(app, null, it) else assetForm(app, a, json("latitude" to it.first, "longitude" to it.second)) }
     }
 
     private fun pick(what: Pair<Asset, Long>?, move: Boolean = true) {
@@ -326,7 +350,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
 
     private fun overview(n: Network, to: Sheet.At?) {
         fun count(a: Asset) = n.all(a).count(::inOlt)
-        val title = ui.column(ui.text(oltId?.let { n.oltName(it) } ?: tr("Network"), 17f, bold = true), ui.text(Asset.entries.reversed().joinToString(" · ") { a -> count(a).let { "$it ${if (a == Asset.CUSTOMER && it != 1) tr("Clients") else a.label}" } }, 13f, colors.muted), gap = 2)
+        val title = ui.column(ui.text(oltId?.let { n.oltName(it) } ?: tr("Network"), 17f, bold = true), ui.text(Asset.entries.reversed().filter { it != Asset.POINT || count(it) > 0 }.joinToString(" · ") { a -> count(a).let { "$it ${if (a == Asset.CUSTOMER && it != 1) tr("Clients") else a.label}" } }, 13f, colors.muted), gap = 2)
         val list = FrameLayout(app)
         val kinds = FrameLayout(app)
         fun drawList() {
@@ -335,7 +359,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
             val found = n.all(kind).filter { visible(kind, it, n) && (query.isEmpty() || listOf("name", "code", "customerCode", "areaName", "odpName").any { k -> it.str(k)?.lowercase()?.contains(query) == true }) }.sortedWith(compareBy(NATURAL) { (n.area(kind, it) ?: "") + " " + n.name(kind, it) })
             list.removeAllViews()
             list.addView(if (found.isEmpty()) ui.text(tr("Nothing found"), 14f, colors.muted).apply { setPadding(ui.dp(4), ui.dp(16), 0, ui.dp(16)) } else ui.column(*listOfNotNull(
-                group(found.take(LIST).map { o -> val s = n.state(kind, o); Row(n.name(kind, o), assetLine(n, kind, o), healthLabel(s), colors.health(s), icon = kind.icon, pill = true) { choose(kind, o) } }),
+                group(found.take(LIST).map { o -> val s = n.state(kind, o); Row(n.name(kind, o), assetLine(n, kind, o), healthLabel(s), colors.health(s), icon = kind.iconOf(o), pill = true) { choose(kind, o) } }),
                 if (found.size > LIST) ui.button(tr("Show all %d", found.size)) { app.push(AssetsScreen(app, oltId, kind)) } else null).toTypedArray(), gap = 12))
         }
         val notes = listOfNotNull(
@@ -352,7 +376,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         val state = n.state(a, o)
         val at = o.place()
         val c = client?.takeIf { it.first == id && a == Asset.CUSTOMER }?.second
-        val title = ui.row(ui.badge(a.icon, colors.health(state)), ui.column(ui.text(n.name(a, o), 17f, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.text(listOf(a.label, assetLine(n, a, o)).filter { it.isNotEmpty() }.joinToString(" · "), 13f, colors.muted), gap = 2),
+        val title = ui.row(ui.badge(a.iconOf(o), colors.health(state)), ui.column(ui.text(n.name(a, o), 17f, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, ui.text(listOf(a.labelOf(o), assetLine(n, a, o)).filter { it.isNotEmpty() }.joinToString(" · "), 13f, colors.muted), gap = 2),
             ui.pill(healthLabel(state), colors.health(state)), ui.iconButton(R.drawable.ic_chevron_down, tr("Close")) { pick(null) }, grow = setOf(1), gap = 10)
         val parts = ArrayList<View>()
         val open = ui.button(if (a == Asset.CUSTOMER && c != null) tr("Client page") else tr("Details"), Style.PRIMARY) { openAsset(app, a, id, n.name(a, o)) }
@@ -367,15 +391,23 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         n.parent(a, o)?.let { (pa, p) -> parts += ui.heading(tr("Comes from")); parts += group(listOf(Row(n.name(pa, p), assetLine(n, pa, p), icon = pa.icon) { choose(pa, p) })) }
         val children = n.children(a, id)
         if (children.isNotEmpty()) { parts += ui.heading(tr("Connected here")); parts += group(children.sortedWith(compareBy(NATURAL) { n.name(it.first, it.second) }).take(LIST).map { (k, x) -> val s = n.state(k, x); Row(n.name(k, x), assetLine(n, k, x), healthLabel(s), colors.health(s), icon = k.icon, pill = true) { choose(k, x) } }) }
-        if (if (a == Asset.CUSTOMER) n.canEditClients else n.canEdit) parts += ui.row(ui.button(tr("Edit"), icon = R.drawable.ic_edit) { editAsset(app, n, a, o) }, ui.button(if (at == null) tr("Set the place") else tr("Move"), icon = R.drawable.ic_map_pin) { moveAsset(app, a, o) }, grow = setOf(0, 1), gap = 10)
+        if (if (a == Asset.CUSTOMER) n.canEditClients else n.canEdit) parts += ui.row(ui.button(tr("Edit"), icon = R.drawable.ic_edit) { editAsset(app, a, o) }, ui.button(if (at == null) tr("Set the place") else tr("Move"), icon = R.drawable.ic_map_pin) { moveAsset(app, a, o) }, grow = setOf(0, 1), gap = 10)
         sheet.show(title, ui.column(*parts.toTypedArray(), gap = 12), to)
+    }
+
+    private fun cable(n: Network, c: JSONObject) {
+        picked = null
+        map.selected = "cable/" + c.optString("id")
+        val title = ui.row(ui.badge(R.drawable.ic_topology, colors.primary), ui.column(ui.text(c.optString("name"), 17f, bold = true), ui.text(tr("Cable"), 13f, colors.muted), gap = 2), ui.iconButton(R.drawable.ic_chevron_down, tr("Close")) { pick(null) }, grow = setOf(1), gap = 10)
+        sheet.show(title, values(tr("Type") to c.str("cableType"), tr("Cores") to c.str("coreCount"), tr("Length") to c.num("lengthM")?.let { if (it >= 1000) Format.number(it / 1000, "km") else Format.number(it, "m") },
+            tr("From") to (n.end(c, "from") ?: "–"), tr("To") to (n.end(c, "to") ?: "–"), tr("Notes") to c.str("notes")), Sheet.At.HALF)
     }
 
     private companion object { const val LIST = 40 }
 }
 
 /** The line below the name of a place. */
-fun assetLine(n: Network, a: Asset, o: JSONObject) = listOfNotNull(o.str("code") ?: o.str("customerCode"), n.area(a, o), if (a == Asset.ODP) ports(o) else null, n.oltName(o.optString("oltId")).takeIf { n.olts.size > 1 }, tr("no position").takeIf { o.place() == null }).joinToString(" · ")
+fun assetLine(n: Network, a: Asset, o: JSONObject) = listOfNotNull(o.str("code") ?: o.str("customerCode"), n.area(a, o), if (a == Asset.ODP) ports(o) else null, n.oltNames(o).takeIf { n.olts.size > 1 && a != Asset.POINT }, tr("no position").takeIf { o.place() == null }).joinToString(" · ")
 
 /** Runs `block` with the OLT; asks which one when there are several. */
 fun withOlt(app: MainActivity, anchor: View, n: Network, now: String?, block: (String) -> Unit) = when {

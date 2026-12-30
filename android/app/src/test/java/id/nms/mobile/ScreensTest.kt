@@ -131,6 +131,48 @@ class ScreensTest {
         assertTrue(texts(app).toString(), texts(app).containsAll(listOf("OTB-1 › ODC-1", "ODP-1", "ODP-2")))
     }
 
+    /** After a map file was imported: boxes without an OLT or of two OLTs, points and cables. */
+    private val imported get() = """{"canEdit":true,"canEditCustomers":true,"olts":[{"id":"1","name":"OLT-A"},{"id":"2","name":"OLT-B"}],"areas":[{"id":1,"oltId":null,"name":"Golokan"}],
+        "otbs":[{"id":4,"oltIds":[],"oltId":null,"otbType":"odpd","code":"D1","name":"ODPD-1"}],"odcs":[{"id":3,"oltIds":["1","2"],"oltId":"1","name":"ODC-1","otbId":4}],
+        "odps":[{"id":1,"oltIds":["1","2"],"oltId":"1","name":"ODP-1","areaId":1,"areaName":"Golokan","odcId":3,"latitude":-7.0,"longitude":112.5,"splitterPorts":4,"usedPorts":2},{"id":2,"oltIds":[],"oltId":null,"name":"ODP-2","areaId":1,"areaName":"Golokan","splitterPorts":4,"usedPorts":0},{"id":5,"oltIds":["2"],"oltId":"2","name":"ODP-5","areaId":1,"areaName":"Golokan"}],
+        "links":[{"oltId":"1","onuIndex":"a","odpId":1},{"oltId":"2","onuIndex":"a","odpId":1}],"customers":[],
+        "points":[{"id":1,"kind":"pole","name":"T-1","areaId":null,"latitude":-7.0,"longitude":112.5},{"id":2,"kind":"closure","name":"JC-1","areaId":1,"areaName":"Golokan","latitude":-7.001,"longitude":112.5}],
+        "cables":[{"id":9,"name":"FO 24","cableType":"ADSS","coreCount":24,"path":[[-7.0,112.5],[-7.001,112.5]],"lengthM":1250,"fromKind":"odp","fromId":1,"toKind":"point","toId":2}]}"""
+    private val importedLive = """{"olts":[{"oltId":"1","link":{"fresh":true},"onus":[{"index":"a","health":"online"}]},{"oltId":"2","link":{"fresh":true},"onus":[{"index":"a","health":"down"}]}]}"""
+
+    @Test fun boxesWorkWithoutAnOltAndWithSeveral() {
+        val all = Network(JSONObject(imported), JSONObject(importedLive))
+        val odp = all.find(Asset.ODP, 1)!!
+        assertEquals("the ONU of the second OLT counts", "down", all.state(Asset.ODP, odp))
+        assertEquals("OLT-A, OLT-B", all.oltNames(odp))
+        assertNull(all.oltNames(all.find(Asset.ODP, 2)!!))
+        assertEquals("ODPD", Asset.OTB.labelOf(all.find(Asset.OTB, 4)!!))
+        assertEquals(listOf<Long>(1, 2), Network(JSONObject(imported), JSONObject(importedLive), "1").all(Asset.ODP).map { it.optLong("id") })
+        assertEquals("ODP-1", all.end(all.cables[0], "from"))
+
+        val app = start(Roles.LEAD_TECHNICIAN)
+        app.select(Tab.MAP)
+        app.top!!.give("network", all)
+        val map = page0(app).filterIsInstance<MapView>().first()
+        assertEquals(1, map.paths.size)
+        assertEquals("poles only close by", 16.0, map.markers.first { it.key == "POINT/1" }.minZoom, 0.0)
+        assertTrue(texts(app).toString(), texts(app).contains("2 Closures and poles · 0 Clients · 3 ODP · 1 ODC · 1 OTB"))
+        map.onPath("9")
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("FO 24", "24", "ODP-1", "JC-1")))
+        map.onTap(map.markers.first { it.key == "POINT/2" })
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("JC-1", "Closure")))
+        map.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY))
+        map.layout(0, 0, 400, 600)
+        map.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(400, 600, android.graphics.Bitmap.Config.ARGB_8888)))
+        app.push(TopologyScreen(app, "1"))
+        app.top!!.give("all", all)
+        assertTrue(texts(app).toString(), "ODP-1" in texts(app) && "ODP-2" !in texts(app) && "ODP-5" !in texts(app))
+        tap(app, "Also without an OLT")
+        assertTrue(texts(app).toString(), "ODP-2" in texts(app) && "ODP-5" !in texts(app))
+        tap(app, "All OLTs")
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("ODP-1", "ODP-2", "ODP-5")))
+    }
+
     @Test fun theDrawerOpensInSteps() {
         val app = start(Roles.TECHNICIAN)
         val sheet = Sheet(app.ui)
