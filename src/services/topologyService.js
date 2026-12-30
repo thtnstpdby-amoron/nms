@@ -168,19 +168,6 @@ async function listCustomersBlocking({ odpId = null, areaId = null } = {}, limit
     };
 }
 
-// The customers bound to some ONUs of one OLT, with the customer's ODP.
-async function listOnuBindings(oltId, onuIndexes) {
-    if (!(await ftthSchema.isInstalled()) || !onuIndexes?.length) return [];
-    const result = await pool.query(
-        `SELECT c.onu_index, c.customer_code, c.name, c.odp_id, d.name AS odp_name
-           FROM ftth_customers c LEFT JOIN odps d ON d.id = c.odp_id
-          WHERE c.olt_id = $1 AND c.onu_index = ANY($2::text[])
-          ORDER BY c.onu_index`,
-        [oltId, onuIndexes]
-    );
-    return result.rows.map(r => ({ onuIndex: r.onu_index, code: r.customer_code, name: r.name, odpId: r.odp_id, odpName: r.odp_name }));
-}
-
 // The customer holding the highest port on an ODP (splitter shrink refused).
 async function getHighestCustomerPort(odpId) {
     if (!(await ftthSchema.isInstalled())) return null;
@@ -507,7 +494,6 @@ module.exports = {
     listOdps,
     getOdpUsage,
     listCustomersBlocking,
-    listOnuBindings,
     getHighestCustomerPort,
     getOdp,
     createOdp,

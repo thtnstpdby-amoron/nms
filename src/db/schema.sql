@@ -685,8 +685,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_customers_onu      ON ftth_customers (
 --    operators taking the last slot or the same port at the same time are
 --    serialised: the second one is refused. Port uniqueness is additionally
 --    guaranteed by uq_ftth_customers_odp_port.
---  * A customer and its bound ONU can never point at two different ODPs.
---    NULL on either side is "not known" and is not a conflict.
+--  * A customer and its bound ONU always have the same ODP: whichever of the
+--    two is changed or cleared last, the other follows (2026-12-31). An ONU
+--    that is taken away from its customer leaves the ODP.
 --  * These checks need READ COMMITTED (PostgreSQL's and the NMS's default);
 --    under REPEATABLE READ / SERIALIZABLE they refuse instead of guessing.
 -- ============================================================================
@@ -726,18 +727,30 @@ BEGIN
     END IF;
 END $$;
 
--- ---------------------------------------------------------------- customers: BEFORE (no ODP conflict)
+BEGIN;
+-- Pairs from before that rule, where only one side had the ODP. The customer's
+-- is taken when it has one. Without the triggers, so that a full ODP is no error.
+DROP TRIGGER IF EXISTS trg_ftth_customers_odp ON ftth_customers;
+DROP TRIGGER IF EXISTS trg_ftth_customers_capacity ON ftth_customers;
+DROP TRIGGER IF EXISTS trg_onus_ftth_odp_conflict ON onus;
+DROP TRIGGER IF EXISTS trg_onus_ftth_a_customer ON onus;
+DROP TRIGGER IF EXISTS trg_onus_ftth_capacity_upd ON onus;
+DROP FUNCTION IF EXISTS ftth_check_onu_odp_conflict();
+UPDATE onus u SET odp_id = c.odp_id FROM ftth_customers c
+ WHERE c.olt_id = u.olt_id AND c.onu_index = u.onu_index AND c.odp_id IS NOT NULL AND u.odp_id IS DISTINCT FROM c.odp_id;
+UPDATE ftth_customers c SET odp_id = u.odp_id FROM onus u
+ WHERE c.olt_id = u.olt_id AND c.onu_index = u.onu_index AND c.odp_id IS NULL AND u.odp_id IS NOT NULL;
+
+-- ---------------------------------------------------------------- customers: BEFORE (a new ONU brings its ODP)
 CREATE OR REPLACE FUNCTION ftth_check_customer_odp() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     onu_odp INTEGER;
 BEGIN
     IF NEW.onu_index IS NOT NULL THEN
-        -- FOR SHARE: a concurrent change of this ONU's ODP waits for us (and vice versa).
-        SELECT odp_id INTO onu_odp FROM onus WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index FOR SHARE;
-        IF NEW.odp_id IS NOT NULL AND onu_odp IS NOT NULL AND onu_odp <> NEW.odp_id THEN
-            RAISE EXCEPTION 'ONU % is linked to ODP %, customer % to ODP %; resolve the conflict first',
-                    NEW.onu_index, onu_odp, NEW.customer_code, NEW.odp_id
-                USING ERRCODE = '23514', CONSTRAINT = 'ftth_customer_onu_odp_conflict';
+        -- The lock: a concurrent change of this ONU's ODP waits for us (and vice versa).
+        SELECT odp_id INTO onu_odp FROM onus WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index FOR NO KEY UPDATE;
+        IF NEW.odp_id IS NULL AND (TG_OP = 'INSERT' OR NEW.onu_index IS DISTINCT FROM OLD.onu_index) THEN
+            NEW.odp_id := onu_odp;
         END IF;
     END IF;
     RETURN NEW;
@@ -746,16 +759,12 @@ CREATE OR REPLACE TRIGGER trg_ftth_customers_odp
     BEFORE INSERT OR UPDATE OF odp_id, odp_port, olt_id, onu_index ON ftth_customers
     FOR EACH ROW EXECUTE FUNCTION ftth_check_customer_odp();
 
--- ---------------------------------------------------------------- customers: AFTER (port range + capacity, under lock)
+-- ---------------------------------------------------------------- customers: AFTER (the ONU follows; port range + capacity, under lock)
 CREATE OR REPLACE FUNCTION ftth_check_customer_capacity() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     onu_changed BOOLEAN;
-    new_onu_odp INTEGER;
-    old_onu_odp INTEGER;
-    x           INTEGER;
+    onu_was     INTEGER;      -- ODP of the ONU before this change
     size        INTEGER;
-    before_n    INTEGER;
-    after_n     INTEGER;
     used        INTEGER;
 BEGIN
     IF TG_OP = 'UPDATE'
@@ -765,76 +774,68 @@ BEGIN
         RETURN NULL;
     END IF;
     onu_changed := TG_OP = 'INSERT' OR (NEW.olt_id, NEW.onu_index) IS DISTINCT FROM (OLD.olt_id, OLD.onu_index);
+
     IF NEW.onu_index IS NOT NULL THEN
-        SELECT odp_id INTO new_onu_odp FROM onus WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index;
+        SELECT odp_id INTO onu_was FROM onus WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index;
+        IF onu_was IS DISTINCT FROM NEW.odp_id THEN
+            UPDATE onus SET odp_id = NEW.odp_id, updated_at = now() WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index;
+        END IF;
     END IF;
     IF TG_OP = 'UPDATE' AND onu_changed AND OLD.onu_index IS NOT NULL THEN
-        SELECT odp_id INTO old_onu_odp FROM onus WHERE olt_id = OLD.olt_id AND onu_index = OLD.onu_index;
+        UPDATE onus SET odp_id = NULL, updated_at = now()
+         WHERE olt_id = OLD.olt_id AND onu_index = OLD.onu_index AND odp_id IS NOT NULL;
+    END IF;
+    IF NEW.odp_id IS NULL THEN
+        RETURN NULL;
     END IF;
 
-    -- Every ODP this row touches, in id order (consistent lock order).
-    FOR x IN SELECT DISTINCT v FROM unnest(ARRAY[NEW.odp_id, new_onu_odp, old_onu_odp]) AS v WHERE v IS NOT NULL ORDER BY v LOOP
-        PERFORM ftth_require_read_committed();
-        SELECT splitter_ports INTO size FROM odps WHERE id = x FOR NO KEY UPDATE;
-        IF size IS NULL THEN
-            CONTINUE;
+    PERFORM ftth_require_read_committed();
+    SELECT splitter_ports INTO size FROM odps WHERE id = NEW.odp_id FOR NO KEY UPDATE;
+    IF size IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF NEW.odp_port IS NOT NULL AND NEW.odp_port > size THEN
+        RAISE EXCEPTION 'Port % does not exist on ODP % (1:%)', NEW.odp_port, NEW.odp_id, size
+            USING ERRCODE = '23514', CONSTRAINT = 'ftth_customers_port_in_range';
+    END IF;
+    -- No new slot is taken when the customer, or its new ONU, was on this ODP already.
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.odp_id = NEW.odp_id THEN
+            RETURN NULL;
         END IF;
-        IF NEW.odp_id = x AND NEW.odp_port IS NOT NULL AND NEW.odp_port > size THEN
-            RAISE EXCEPTION 'Port % does not exist on ODP % (1:%)', NEW.odp_port, x, size
-                USING ERRCODE = '23514', CONSTRAINT = 'ftth_customers_port_in_range';
-        END IF;
-        -- Slots this change takes on ODP x before/after: the customer+ONU pair
-        -- counts once if either points at x; an ONU on its own counts if it is on x.
-        before_n := 0;
-        after_n  := 0;
-        IF TG_OP = 'UPDATE' AND (OLD.odp_id = x OR (NOT onu_changed AND new_onu_odp = x) OR old_onu_odp = x) THEN
-            before_n := before_n + 1;
-        END IF;
-        IF onu_changed AND new_onu_odp = x THEN
-            before_n := before_n + 1;             -- the newly bound ONU was counted on its own
-        END IF;
-        IF NEW.odp_id = x OR new_onu_odp = x THEN
-            after_n := after_n + 1;
-        END IF;
-        IF onu_changed AND old_onu_odp = x THEN
-            after_n := after_n + 1;               -- the released ONU now counts on its own
-        END IF;
-        IF after_n > before_n THEN
-            used := ftth_odp_used(x);
-            IF used > size THEN
-                RAISE EXCEPTION 'ODP % is full: % of % ports would be in use', x, used, size
-                    USING ERRCODE = '23514', CONSTRAINT = 'ftth_odp_capacity';
-            END IF;
-        END IF;
-    END LOOP;
+    END IF;
+    IF onu_changed AND onu_was = NEW.odp_id THEN
+        RETURN NULL;
+    END IF;
+    used := ftth_odp_used(NEW.odp_id);
+    IF used > size THEN
+        RAISE EXCEPTION 'ODP % is full: % of % ports would be in use', NEW.odp_id, used, size
+            USING ERRCODE = '23514', CONSTRAINT = 'ftth_odp_capacity';
+    END IF;
     RETURN NULL;
 END $$;
 CREATE OR REPLACE TRIGGER trg_ftth_customers_capacity
     AFTER INSERT OR UPDATE OF odp_id, odp_port, olt_id, onu_index ON ftth_customers
     FOR EACH ROW EXECUTE FUNCTION ftth_check_customer_capacity();
 
--- ---------------------------------------------------------------- onus (existing table): no conflict, capacity
--- Fires only when onus.odp_id is set to a new non-NULL value (Topology "assign
--- ONU to ODP"). The automatic registry inserts (odp_id NULL), the PPPoE/ARP/VLAN
--- upserts and clearing an ODP never run these functions.
-CREATE OR REPLACE FUNCTION ftth_check_onu_odp_conflict() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    cust_code TEXT;
-    cust_odp  INTEGER;
+-- ---------------------------------------------------------------- onus (existing table): the customer follows; capacity
+-- Fires only when onus.odp_id really changes (Topology "assign ONU to ODP", or
+-- clearing it). The port number belongs to the old ODP, so it is cleared.
+-- "a_": runs before the capacity check, which then finds the customer in place.
+CREATE OR REPLACE FUNCTION ftth_onu_odp_to_customer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    SELECT customer_code, odp_id INTO cust_code, cust_odp
-      FROM ftth_customers WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index;
-    IF cust_odp IS NOT NULL AND cust_odp <> NEW.odp_id THEN
-        RAISE EXCEPTION 'ONU % is bound to customer % on ODP %; it cannot be linked to ODP %',
-                NEW.onu_index, cust_code, cust_odp, NEW.odp_id
-            USING ERRCODE = '23514', CONSTRAINT = 'ftth_customer_onu_odp_conflict';
+    -- The ODP itself is being deleted: that is refused while customers are on it.
+    IF NEW.odp_id IS NULL AND NOT EXISTS (SELECT 1 FROM odps WHERE id = OLD.odp_id) THEN
+        RETURN NULL;
     END IF;
-    RETURN NEW;
+    UPDATE ftth_customers SET odp_id = NEW.odp_id, odp_port = NULL, updated_at = now()
+     WHERE olt_id = NEW.olt_id AND onu_index = NEW.onu_index AND odp_id IS DISTINCT FROM NEW.odp_id;
+    RETURN NULL;
 END $$;
-CREATE OR REPLACE TRIGGER trg_onus_ftth_odp_conflict
-    BEFORE UPDATE OF odp_id ON onus
-    FOR EACH ROW WHEN (NEW.odp_id IS NOT NULL AND NEW.odp_id IS DISTINCT FROM OLD.odp_id)
-    EXECUTE FUNCTION ftth_check_onu_odp_conflict();
+CREATE OR REPLACE TRIGGER trg_onus_ftth_a_customer
+    AFTER UPDATE OF odp_id ON onus
+    FOR EACH ROW WHEN (NEW.odp_id IS DISTINCT FROM OLD.odp_id)
+    EXECUTE FUNCTION ftth_onu_odp_to_customer();
 
 CREATE OR REPLACE FUNCTION ftth_check_onu_capacity() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -854,6 +855,7 @@ CREATE OR REPLACE TRIGGER trg_onus_ftth_capacity_upd
     AFTER UPDATE OF odp_id ON onus
     FOR EACH ROW WHEN (NEW.odp_id IS NOT NULL AND NEW.odp_id IS DISTINCT FROM OLD.odp_id)
     EXECUTE FUNCTION ftth_check_onu_capacity();
+COMMIT;
 
 -- ---------------------------------------------------------------- odps (existing table): splitter changes
 -- Shrinking the splitter (or setting it for the first time) may not leave more

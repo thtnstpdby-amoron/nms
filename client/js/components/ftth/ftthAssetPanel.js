@@ -283,8 +283,6 @@ export function createAssetPanel(ctx) {
         const onuLine = c.onuIndex
             ? `${esc(c.onuIndex)}${live?.name ? ` · ${esc(live.name)}` : ''} ${live?.inPoll ? `${onuStatusBadge(live.status, { small: true })} ${typeof live.rxPowerDbm === 'number' ? `${live.rxPowerDbm.toFixed(2)} dBm` : ''}` : '<span class="text-muted">(no current status)</span>'}`
             : '<span class="text-muted">No ONU yet</span>';
-        const onuOdpNote = c.onuIndex && c.odpId != null && c.onuOdpId == null
-            ? `<div class="ftth-note">${icon('info', { size: 14 })}<span>The ONU is not linked to an ODP in Topology. You can link it to ODP “${esc(c.odpName)}” there (Topology → Assign ONU).</span></div>` : '';
         return `
             ${head('user', c.customerCode, `Client · ${esc(c.name)}`)}
             <div class="ftth-badges">
@@ -302,7 +300,6 @@ export function createAssetPanel(ctx) {
                 ${c.technicianNotes ? `<dt>Technician notes</dt><dd class="ftth-pre">${esc(c.technicianNotes)}</dd>` : ''}
                 <dt>Updated</dt><dd>${esc(fmtDateTime(c.updatedAt))}</dd>
             </dl>
-            ${onuOdpNote}
             ${editActions('customer')}
             <div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm" data-act="trace">${icon('topology', { size: 14 })}Trace</button>

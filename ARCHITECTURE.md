@@ -149,6 +149,13 @@ everything, can be run again at any time, and is run by the installer, by
 `nms update` and after a restore. The dated files in `src/db/migrations/` are a
 record of single changes with their rollback scripts; no program runs them.
 
+### The ODP of a client and of its ONU
+
+Both rows store an ODP (`ftth_customers.odp_id`, `onus.odp_id`), because an ONU
+may have no client and a client may have no ONU yet. While they belong together,
+database triggers keep the two equal: the one that is changed or cleared last
+wins. An ONU that is taken away from its client leaves the ODP.
+
 ### Which OLT a box belongs to
 
 An area, OTB, ODPD or ODC may have no `olt_id`. The database functions

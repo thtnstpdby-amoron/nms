@@ -138,6 +138,7 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
                     <select class="input-field w-fill step-odp-select">
                         ${buildOdpPickerOptions().map(o => `<option value="${o.value}">${escapeAttr(o.label)}</option>`).join('')}
                     </select>
+                    <div class="text-small text-muted mt-xs">The client of the ONU gets the same ODP. A changed ODP clears its port number.</div>
                 </div>
                 <div class="step-error auth-error" role="alert"></div>
             </div>

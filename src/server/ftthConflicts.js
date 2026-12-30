@@ -62,7 +62,7 @@ async function describeFtthError(err, ctx = {}) {
     }
 
     // ---- deletes refused by RESTRICT, or a parent that vanished
-    if (err.code === '23503') {
+    if (['23503', '23001'].includes(err.code)) {
         if (c === 'ftth_odcs_otb_fkey' && ctx.op === 'delete') {
             const list = await listOdcsOfOtb(ctx.id).catch(() => ({ total: 0, odcs: [] }));
             return {
@@ -93,20 +93,6 @@ async function describeFtthError(err, ctx = {}) {
     }
 
     // ---- customer and its ONU on different ODPs (from the customer side)
-    if (c === 'ftth_customer_onu_odp_conflict') {
-        const odp = ctx.odpId != null ? await one(`SELECT name FROM odps WHERE id = $1`, [ctx.odpId]) : null;
-        const onuOdp = ctx.onuOdpId != null ? await one(`SELECT name FROM odps WHERE id = $1`, [ctx.onuOdpId]) : null;
-        return {
-            status: 409,
-            body: {
-                error: `ONU ${ctx.onuIndex} is linked to ODP ${q(onuOdp?.name ?? '?')} in Topology, but this customer is on ODP ${q(odp?.name ?? '?')}. `
-                    + `Choose ODP ${q(onuOdp?.name ?? '?')} for the customer, or move the ONU to ODP ${q(odp?.name ?? '?')} in Topology first. Nothing was saved.`,
-                code: 'ODP_CONFLICT',
-                details: { onuIndex: ctx.onuIndex, customerOdpId: ctx.odpId, customerOdpName: odp?.name ?? null, onuOdpId: ctx.onuOdpId, onuOdpName: onuOdp?.name ?? null },
-            },
-        };
-    }
-
     // ---- value checks the form should have caught
     if (c === 'ftth_otbs_cores_le_capacity') return { status: 400, body: { error: 'Cores used cannot be more than the core capacity. Nothing was saved.', code: 'INVALID', details: { field: 'coresUsed' } } };
     if (err.code === '23514' && /_coord_(pair|valid)$/.test(c)) return { status: 400, body: { error: 'The location is not valid. Enter both latitude and longitude, or leave both empty. Nothing was saved.', code: 'INVALID', details: { field: 'latitude' } } };

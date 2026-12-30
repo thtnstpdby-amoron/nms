@@ -10,7 +10,6 @@ const TITLES = {
     ODP_FULL: 'ODP is full',
     PORT_TAKEN: 'Port already in use',
     PORT_OUT_OF_RANGE: 'Port outside the splitter',
-    ODP_CONFLICT: 'ODP conflict between customer and ONU',
     SPLITTER_BELOW_USED: 'Splitter too small',
     SPLITTER_BELOW_CUSTOMER_PORT: 'Splitter too small for a customer port',
     HAS_CUSTOMERS: 'Customers are still attached',
@@ -49,10 +48,6 @@ function detailsHtml(body) {
         html += listBlock(`Customers (${d.total})`, d.customers.map(c =>
             `${esc(c.code)} — ${esc(c.name)} <span class="text-muted">(ODP ${esc(c.odpName)}${c.port ? `, port ${esc(c.port)}` : ''})</span>`));
         if (d.total > d.customers.length) html += `<div class="text-small text-muted">…and ${d.total - d.customers.length} more.</div>`;
-    }
-    if (body.code === 'ODP_CONFLICT' && d.conflicts) {
-        html += listBlock('Conflicts', d.conflicts.map(c =>
-            `ONU ${esc(c.onuIndex)} → customer ${esc(c.customerCode)} (${esc(c.customerName)}) on ODP ${esc(c.customerOdpName)}`));
     }
     if (body.code === 'HAS_ODCS' && d.odcs) {
         html += listBlock(`ODCs (${d.total})`, d.odcs.map(x => `${esc(x.code)} — ${esc(x.name)}`));

@@ -210,5 +210,5 @@ export function portOptions(ports, { currentPort = null, currentOdpId = null } =
 export function onuOdpWarning(onu, odpId) {
     if (!onu || onu.odpId == null || odpId == null) return null;
     if (String(onu.odpId) === String(odpId)) return null;
-    return `ONU ${onu.onuIndex} is linked to ODP “${onu.odpName}” in Topology. Choose that ODP for the customer, or move the ONU in Topology first.`;
+    return `ONU ${onu.onuIndex} is on ODP “${onu.odpName}” now. Saving moves it to the ODP you chose here.`;
 }

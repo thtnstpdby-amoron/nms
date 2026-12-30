@@ -78,25 +78,6 @@ async function describeDbError(err, ctx = {}) {
         return { status: 409, body: { error: `That port number does not exist on this ODP's splitter${size}. Choose a port within the splitter size. Nothing was changed.`, code: 'PORT_OUT_OF_RANGE', details: f } };
     }
 
-    if (c === 'ftth_customer_onu_odp_conflict') {
-        const bindings = await topologyService.listOnuBindings(ctx.oltId, ctx.onuIndexes || []).catch(() => []);
-        const target = ctx.odpId != null ? await odpFacts(ctx.odpId) : null;
-        const clash = bindings.filter(b => b.odpId != null && String(b.odpId) !== String(ctx.odpId));
-        const first = clash[0];
-        const sentence = first
-            ? `ONU ${first.onuIndex} is bound to customer ${first.code} (${first.name}) on ODP ${q(first.odpName)}, so it can't be linked to ${target ? `ODP ${q(target.odpName)}` : 'another ODP'}.`
-            : 'An ONU here is bound to a customer on a different ODP, so it can\'t be linked to this one.';
-        return {
-            status: 409,
-            body: {
-                error: `${sentence} Move the customer to the new ODP first, or keep the ONU on the customer's ODP.`
-                    + (ctx.op === 'bulk-assign' ? ' None of the selected ONUs were assigned.' : ' Nothing was changed.'),
-                code: 'ODP_CONFLICT',
-                details: { conflicts: clash.map(b => ({ onuIndex: b.onuIndex, customerCode: b.code, customerName: b.name, customerOdpId: b.odpId, customerOdpName: b.odpName })), targetOdp: target },
-            },
-        };
-    }
-
     if (c === 'odps_splitter_below_used') {
         const f = await odpFacts(ctx.odpId);
         return {
@@ -122,7 +103,7 @@ async function describeDbError(err, ctx = {}) {
         };
     }
 
-    if (err.code === '23503' && c === 'ftth_customers_odp_id_fkey') {
+    if (['23503', '23001'].includes(err.code) && c === 'ftth_customers_odp_id_fkey') {
         const scope = ctx.op === 'delete-area' ? { areaId: ctx.areaId } : { odpId: ctx.odpId };
         const list = await topologyService.listCustomersBlocking(scope).catch(() => ({ total: 0, customers: [] }));
         const what = ctx.op === 'delete-area' ? 'This area has ODPs that still have' : 'This ODP still has';
@@ -135,7 +116,7 @@ async function describeDbError(err, ctx = {}) {
             },
         };
     }
-    if (err.code === '23503') {
+    if (['23503', '23001'].includes(err.code)) {
         return { status: 409, body: { error: 'Other records still depend on this item. Unlink them first. Nothing was changed.', code: 'HAS_DEPENDENTS' } };
     }
 
