@@ -140,9 +140,13 @@ abstract class MapPage(app: MainActivity, title: String) : Screen(app, title) {
         if (config.value == null) config.load()
         LAST?.let { map.myPosition = it }
         // Asked once; after a "no" the button still works.
-        if (Roles.worksOutside(role) && !asked) { asked = true; locate(move = false) }
+        if (!asked) { asked = true; firstLook() }
     }
     private var asked = false
+    /** The page opened: what to do about the own position. */
+    protected open fun firstLook() { if (Roles.worksOutside(role)) locate(move = false) }
+    /** The own position is known, or changed. */
+    protected open fun moved() {}
 
     protected fun basemaps() = config.value?.optJSONArray("basemaps").map { Basemap(it.optString("id"), if (it.optString("id") == "satellite") tr("Satellite") else tr("Map"), it.optString("url"), it.optString("attribution"), it.optInt("maxNativeZoom", it.optInt("maxZoom", 19))) }
     protected fun showBasemap() = basemaps().let { all -> all.find { it.id == prefs.getString("basemap", "") } ?: all.firstOrNull() }?.let { map.basemap = it; credit.text = it.attribution.replace(Regex("<[^>]*>"), "").replace("&copy;", "©").replace("&amp;", "&") }
@@ -159,13 +163,13 @@ abstract class MapPage(app: MainActivity, title: String) : Screen(app, title) {
     private var again = false
 
     @SuppressLint("MissingPermission")
-    private fun locate(move: Boolean) = app.withPermission(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) { ok ->
+    protected fun locate(move: Boolean) = app.withPermission(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) { ok ->
         if (!ok) return@withPermission if (move) app.toast(tr("The app is not allowed to use the position.")) else Unit
         val manager = app.getSystemService(LocationManager::class.java)
         val providers = manager.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
         if (providers.isEmpty()) return@withPermission app.toast(tr("Turn on the location of the phone."))
         var first = move
-        fun show(l: Location) { LAST = l.latitude to l.longitude; map.myPosition = LAST; if (first) { first = false; map.moveTo(l.latitude, l.longitude, maxOf(map.zoom, 17.0)) } }
+        fun show(l: Location) { LAST = l.latitude to l.longitude; map.myPosition = LAST; if (first) { first = false; map.moveTo(l.latitude, l.longitude, maxOf(map.zoom, 17.0)) }; moved() }
         listener?.let { manager.removeUpdates(it) }
         // All methods written out: older Android versions call them.
         val new = object : LocationListener {
@@ -244,8 +248,11 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
     private var client: Pair<Long, JSONObject>? = null     // data of the chosen client
 
     override val poll = true
-    override fun refresh() { super.refresh(); network.load() }
-
+    override fun refresh() { super.refresh(); network.load(); loadClient() }
+    private fun loadClient() {
+        val what = picked?.takeIf { it.first == Asset.CUSTOMER && Roles.canSeeClients(role) } ?: return
+        app.background({ api("GET", "/api/customers/${what.second}").getJSONObject("customer") }, onError = { true }) { if (picked == what) { client = what.second to it; update() } }
+    }
 
     /** Boxes without an OLT yet are always shown. */
     private fun inOlt(o: JSONObject) = oltId.let { olt -> olt == null || network.value?.let { it.free(o) || it.serves(o, olt) } != false }
@@ -312,9 +319,10 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
             },
             basemapChip { draw() },
             ui.chip(tr("Layers"), hiddenKinds.isNotEmpty() || !showCables, chevron = true) { v -> ui.menu(v, Asset.entries.map { a -> Item(a.label, a.icon, selected = a !in hiddenKinds) { if (!hiddenKinds.remove(a)) hiddenKinds += a; picked = null; draw() } } + Item(tr("Cables"), R.drawable.ic_topology, selected = showCables) { showCables = !showCables; draw() }) },
-            ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> ui.menu(v, listOf(Item(tr("All areas"), selected = area == null) { area = null; changed() }) + n?.areas.orEmpty().filter(::inOlt).map { it.optString("name") }.distinct().sorted().map { a -> Item(a, selected = area == a) { area = a; changed() } }) },
+            ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> ui.menu(v, listOf(Item(tr("All areas"), selected = area == null) { area = null; changed() }) + n?.areas.orEmpty().filter(::inOlt).map { it.optString("name") }.distinct().sorted().map { a -> Item(a, selected = area == a) { area = a; changed() } } +
+                listOfNotNull(n?.takeIf { it.canEdit }?.areas?.find { it.optString("name") == area }?.let { a -> Item(tr("Edit %s", area!!), R.drawable.ic_edit) { area = null; changed(); areaForm(app, n, a) } })) },
             ui.chip(tr("Only problems"), problems) { problems = !problems; changed() },
-            addable(n).takeIf { it.isNotEmpty() }?.let { kinds -> ui.chip("+ " + tr("Add"), false) { v -> ui.menu(v, kinds.map { a -> Item(a.label, a.icon) { add(a) } }) } }
+            addable(n).takeIf { it.isNotEmpty() }?.let { kinds -> ui.chip("+ " + tr("Add"), false) { v -> ui.menu(v, kinds.map { a -> Item(a.label, a.icon) { add(a) } } + listOfNotNull(Item(tr("Area"), R.drawable.ic_layers) { areaForm(app, n!!, null) }.takeIf { n!!.canEdit })) } }
         )).apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
     }
     private fun addable(n: Network?) = if (n == null) emptyList() else Asset.entries.filter { if (it == Asset.CUSTOMER) n.canEditClients else n.canEdit && (it == Asset.ODP || n.installed) }
@@ -333,7 +341,7 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         val (a, id) = what ?: return
         val at = network.value?.find(a, id)?.place()
         if (at != null) { map.covered = sheet.covers; map.moveTo(at.first, at.second, if (move) maxOf(map.zoom, 17.0) else map.zoom) }
-        if (a == Asset.CUSTOMER && Roles.canSeeClients(role)) app.background({ api("GET", "/api/customers/$id").getJSONObject("customer") }, onError = { true }) { if (picked == what) { client = id to it; update() } }
+        loadClient()
     }
 
     // ---- the drawer
@@ -388,6 +396,10 @@ class MapScreen(app: MainActivity, private var oltId: String?, private var picke
         }
         val size = o.num("splitterPorts")?.toInt().takeIf { a == Asset.ODP }
         if (size != null && size > 0) parts += ui.column(ui.text(ports(o)!!, 14f), ui.meter(o.optInt("usedPorts").toDouble() / size, if (o.optInt("usedPorts") >= size) colors.danger else colors.primary), gap = 6)
+        // The pages of clients know the ODP by the same name.
+        if (a == Asset.ODP && n.canEditClients) parts += ui.button(tr("Clients of this ODP…"), icon = R.drawable.ic_users) { v -> odpClientsMenu(app, v, n, o) { refresh() } }
+        if (a == Asset.CUSTOMER && n.canEditClients) parts += ui.row(*listOfNotNull(ui.button(if (o.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), icon = Asset.ODP.icon) { assignOdp(app, o) },
+            if (o.str("odpId") == null) null else ui.button(tr("Take off the ODP")) { takeOffOdp(app, id, n.name(a, o)) { refresh() } }).toTypedArray(), grow = setOf(0) + if (o.str("odpId") == null) emptySet() else setOf(1), gap = 10)
         n.parent(a, o)?.let { (pa, p) -> parts += ui.heading(tr("Comes from")); parts += group(listOf(Row(n.name(pa, p), assetLine(n, pa, p), icon = pa.icon) { choose(pa, p) })) }
         val children = n.children(a, id)
         if (children.isNotEmpty()) { parts += ui.heading(tr("Connected here")); parts += group(children.sortedWith(compareBy(NATURAL) { n.name(it.first, it.second) }).take(LIST).map { (k, x) -> val s = n.state(k, x); Row(n.name(k, x), assetLine(n, k, x), healthLabel(s), colors.health(s), icon = k.icon, pill = true) { choose(k, x) } }) }

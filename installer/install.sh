@@ -204,7 +204,11 @@ systemctl restart caddy
 
 echo
 echo "-- Installing the nms CLI --"
-install -m 755 "$INSTALL_DIR/installer/bin/nms" /usr/local/bin/nms
+install -m 755 "$SOURCE_DIR/installer/bin/nms" /usr/local/bin/nms
+
+echo
+echo "-- Allowing updates from the web page and the app --"
+/usr/local/bin/nms web-update on || echo "Not turned on. Later: nms web-update on"
 
 echo
 echo "======================================================"

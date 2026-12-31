@@ -134,3 +134,79 @@ class BackupScreen(app: MainActivity) : PageScreen(app, tr("Backup & Restore")) 
         }
     }
 }
+
+/** The version of the server, and its update. The server does the work itself; this page asks for it and looks how far it is. */
+class ServerScreen(app: MainActivity) : PageScreen(app, tr("Server update")) {
+    private val server = Data { api("GET", "/api/server") }
+    private val releases = Data { api("GET", "/api/server/releases" + if (again) "?fresh=1" else "").optJSONArray("releases").map { it } }
+    private var again = false
+    private var asked: String? = null
+    private var waiting = false
+    private val busy get() = server.value?.optBoolean("busy") == true
+
+    override fun state() = listOf(server.value?.toString(), server.error, releases.state)
+    override fun refresh() { server.load(); if (releases.value == null && releases.error == null) releases.load() }
+    override fun actions() = listOf(Action(R.drawable.ic_refresh, tr("Look for new versions")) { again = true; server.load(); releases.load() })
+    // The server is off for a moment during the update; this page says so itself.
+    override val rebuildsOffline = false
+
+    override fun update() {
+        super.update()
+        val run = server.value?.optJSONObject("run")
+        if (!busy && asked != null && run?.str("tag") == asked) { if (run?.str("state") == "done") { again = true; releases.load() }; asked = null }
+        if (!busy || waiting) return
+        waiting = true
+        view.postDelayed({ waiting = false; if (app.top === this) server.load() }, 3000)
+    }
+
+    override fun build() {
+        val s = server.value ?: return add(server.placeholder())
+        val run = s.optJSONObject("run")
+        val on = s.optBoolean("enabled")
+        add(ui.surface(ui.row(ui.badge(R.drawable.ic_server, colors.primary, 52), ui.column(ui.text(tr("Version in use"), 13f, colors.muted), ui.text(s.optString("version"), 20f, bold = true), gap = 2), grow = setOf(1), gap = 14)))
+        if (busy) {
+            add(busy(if (server.error != null) tr("The server is restarting…") else step(run?.str("step"))))
+            return add(ui.text(tr("This takes a few minutes. You can leave this page; the update goes on."), 14f, colors.muted))
+        }
+        when (run?.str("state")) {
+            "done" -> add(ui.note(tr("The server was updated to %s.", run.optString("tag")), colors.success, R.drawable.ic_check_circle))
+            "failed" -> add(ui.note(tr("The update did not run.") + " " + (run.str("message") ?: ""), colors.danger, R.drawable.ic_alert_circle))
+            "rolled_back" -> add(ui.note(tr("The update failed. The old version runs again."), colors.warning, R.drawable.ic_rotate))
+            "broken" -> add(ui.note(tr("The update failed and the server needs help.") + " " + (run.str("message") ?: ""), colors.danger, R.drawable.ic_alert_circle))
+        }
+        s.str("log")?.let { log -> add(ui.button(tr("Last lines of the update"), icon = R.drawable.ic_file_text) { app.push(TextScreen(app, tr("Server update"), log)) }) }
+        if (!on) add(ui.note(tr("Updating from here is not turned on. Run this once on the server, as root: %s", "nms web-update on"), colors.warning, R.drawable.ic_lock))
+        heading(tr("New versions"))
+        val list = releases.value ?: return add(releases.placeholder())
+        if (list.isEmpty()) return add(ui.empty(tr("This is the newest version"), icon = R.drawable.ic_check_circle))
+        add(group(list.map { r -> Row(r.optString("tag"), listOfNotNull(r.str("publishedAt")?.let(Format::time), r.str("notes")?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(120)).joinToString(" · "), if (on) tr("Update") else "", colors.primary, icon = R.drawable.ic_download, pill = true, onClick = if (on) ({ ask(r) }) else null) }))
+        add(ui.text(tr("A backup is made before every update. If the new version does not start, the server goes back to the old one by itself."), 13f, colors.muted))
+    }
+
+    /** The steps as installer/bin/nms names them. */
+    private fun step(name: String?) = when {
+        name == null -> tr("Waiting for the server…")
+        name.startsWith("Looking") -> tr("Looking for the version…")
+        name.startsWith("Downloading") -> tr("Downloading…")
+        name.contains("backup") -> tr("Making a backup…")
+        name.startsWith("Keeping") -> tr("Keeping a copy of the version in use…")
+        name.startsWith("Updating the database") -> tr("Updating the database…")
+        name.contains("did not work") -> tr("The new version did not work. Going back to the old one…")
+        name.startsWith("Installing") -> tr("Installing…")
+        name.startsWith("Starting") -> tr("Starting the new version…")
+        else -> "$name…"
+    }
+
+    private fun ask(r: JSONObject) {
+        val tag = r.optString("tag")
+        app.confirm(tr("Update the server to %s?", tag), tr("The server is off for about a minute. Nobody can use NMS then, and no alerts are sent."), tr("Update now")) {
+            app.background({ api("POST", "/api/server/update", json("tag" to tag)) }, onEnd = { server.load() }) { asked = tag }
+        }
+    }
+}
+
+/** Plain text, for logs. */
+class TextScreen(app: MainActivity, title: String, private val text: String) : PageScreen(app, title) {
+    override fun state() = text
+    override fun build() = add(ui.surface(ui.mono(text), 14))
+}

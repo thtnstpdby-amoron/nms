@@ -676,6 +676,7 @@ async function listOdpsOfOdc(odcId, limit = 20) {
 }
 
 module.exports = {
+    checkVisible,
     FtthRefusal, withOltWrite, audit, auditRefusal, insertSql, updateSql, diff, oltsOf, ofOlt,
     listOtbs, getOtb, getOtbRow, createOtb, updateOtb, deleteOtb,
     listOdcs, getOdc, getOdcRow, createOdc, updateOdc, deleteOdc,

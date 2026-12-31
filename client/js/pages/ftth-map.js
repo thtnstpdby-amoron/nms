@@ -12,6 +12,9 @@
 // permissions on every write. This page never sends a WebSocket command to
 // the OLT.
 import { loadLeaflet } from '../components/ftth/leaflet.js';
+import { openAssignClients } from '../components/assignClients.js';
+import { saveOdp } from '../components/odpPicker.js';
+import { isConflict, showConflictNotice } from '../components/conflictNotice.js';
 import { baseLayer, followMe } from '../components/ftth/tiles.js';
 import { hasOltAccess, worksOutside } from '../utils/roles.js';
 import { store } from '../core/store.js';
@@ -44,7 +47,7 @@ const ASSET_KINDS = new Set(['otb', 'odc', 'customer', 'point', 'cable']);
 async function getJson(url, options = {}) {
     const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(body.error || `Request failed (${res.status}).`), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error(body.error || `Request failed (${res.status}).`), { status: res.status, body });
     return body;
 }
 
@@ -68,7 +71,7 @@ function loadLayers() {
 const fmtCoord = (v) => Number(v).toFixed(6);
 const pctText = (p) => (p == null ? '—' : `${p}%`);
 
-/** oltId null: every OLT. params: ?client=<id> opens that client. */
+/** oltId null: every OLT. params: ?client=<id> or ?odp=<id> opens it. */
 export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     const state = {
         L: null, map: null, config: null,
@@ -291,10 +294,11 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             </button>`;
     }
 
-    function groupHtml(key, title, count, bodyHtml, { defaultOpen = true } = {}) {
+    function groupHtml(key, title, count, bodyHtml, { defaultOpen = true, tools = '' } = {}) {
         const open = state.openGroups.has(key) || (defaultOpen && !state.openGroups.has(`!${key}`));
         return `
             <section class="ftth-group${open ? ' is-open' : ''}" data-group="${esc(key)}">
+                ${tools}
                 <button type="button" class="ftth-group-head" data-toggle-group="${esc(key)}">
                     ${icon('chevronRight', { size: 14 })}<span>${esc(title)}</span><span class="ftth-count">${count}</span>
                 </button>
@@ -305,18 +309,22 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
     function networkTabHtml() {
         const m = state.model;
         const filters = [['all', 'All'], ['down', 'With down ONUs'], ['full', 'Full'], ['nocoords', 'No location'], ...(m.odps.some(o => !o.oltIds.length) ? [['noolt', 'No OLT yet']] : [])];
-        const byArea = new Map();
+        // Every area, also one without an ODP (unless a filter is on).
+        const can = canEditHere();
+        const byArea = new Map(state.filter === 'all' ? m.areas.map(a => [a.id, { name: a.name, list: [] }]) : []);
         for (const odp of m.odps) {
             if (!matchesFilter(odp, state.filter)) continue;
-            if (!byArea.has(odp.areaName)) byArea.set(odp.areaName, []);
-            byArea.get(odp.areaName).push(odp);
+            if (!byArea.has(odp.areaId)) byArea.set(odp.areaId, { name: odp.areaName, list: [] });
+            byArea.get(odp.areaId).list.push(odp);
         }
-        const groups = [...byArea.entries()].map(([area, list]) =>
-            groupHtml(`area:${area}`, area || 'No area', list.length, () => list.map(odpRowHtml).join(''))).join('');
+        const groups = [...byArea.entries()].sort((a, b) => String(a[1].name).localeCompare(String(b[1].name), undefined, { numeric: true })).map(([id, { name, list }]) =>
+            groupHtml(`area:${id}`, name || 'No area', list.length, () => list.map(odpRowHtml).join('') || '<div class="ftth-empty-list">No ODP in this area yet.</div>', {
+                tools: can && id != null ? `<button type="button" class="btn btn-icon btn-ghost btn-sm ftth-area-edit" data-area="${id}" title="Edit area" aria-label="Edit area ${esc(name)}">${icon('edit', { size: 13 })}</button>` : ''
+            })).join('');
         return `
             ${statsHtml(m.summary, m.fresh)}
             <div class="ftth-filters">${filters.map(([k, l]) => `<button type="button" class="ftth-filter${state.filter === k ? ' is-active' : ''}" data-filter="${k}">${l}</button>`).join('')}</div>
-            <div class="ftth-section-title">ODP <span class="ftth-count">${m.odps.length}</span></div>
+            <div class="ftth-section-title">ODP <span class="ftth-count">${m.odps.length}</span>${can ? ` <button type="button" class="btn btn-sm btn-ghost ftth-section-add" data-add="odp">${icon('plus', { size: 12 })}Add</button>` : ''}</div>
             ${groups || `<div class="ftth-empty-list">${m.odps.length ? 'No ODP matches this filter.' : 'No ODP has been created yet.'}</div>`}
             ${assetSectionsHtml()}`;
     }
@@ -442,7 +450,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                 () => m.unlinkedOnus.map(u => onuRowHtml(u, null)).join(''), { defaultOpen: false }));
         }
         return `
-            <div class="ftth-note">${icon('info', { size: 15 })}<span>Registered ONUs (services) grouped by their confirmed ODP. This is <strong>not</strong> a customer database: names come from the OLT, and an ONU is under an ODP only if an operator linked it in Topology.</span></div>
+            <div class="ftth-note">${icon('info', { size: 15 })}<span>The devices (ONUs) the OLT knows, by ODP. Names come from the OLT. A device follows its client: put the client on an ODP and its device goes there too.</span></div>
             ${groups.join('') || '<div class="ftth-empty-list">No ONU data from the OLT yet.</div>'}`;
     }
 
@@ -455,7 +463,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             </label>`;
         return `
             <div class="ftth-section-title">Devices</div>
-            ${row('odp', 'ODP', 'Stored in Topology, drawn when a location is set', { checked: L.odp })}
+            ${row('odp', 'ODP', 'Drawn when a location is set', { checked: L.odp })}
             ${row('odpEmpty', 'ODPs without ONUs', '', { checked: L.odpEmpty })}
             ${row('', 'OLT', 'OLT location is not recorded yet', { disabled: true })}
             ${row('', 'ONU', 'ONUs have no coordinates; they are listed under their ODP', { disabled: true })}
@@ -696,9 +704,17 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
 
     const canEditClients = () => customerEditAllowed(store.currentUser, state.mapData?.canEditCustomers);
 
-    function onuListHtml(odp) {
-        if (!odp.onus.length) return '<div class="ftth-empty-list">No ONU is linked to this ODP.</div>';
-        return odp.onus.map(u => onuRowHtml(u, odp)).join('');
+    /** A row with a button at its end to take it off the ODP. */
+    const withRemove = (row, what, label) => `<div class="ftth-row-wrap">${row}<button type="button" class="btn btn-icon btn-ghost btn-sm" data-remove="${esc(what)}" title="Take off this ODP" aria-label="Take ${esc(label)} off this ODP">${icon('x', { size: 14 })}</button></div>`;
+
+    // Devices that use a port here and have no client record.
+    function devicesHtml(odp) {
+        const known = new Set(state.assets.customers.filter(c => c.onuIndex).map(c => onuKey(c.oltId, c.onuIndex)));
+        const list = odp.onus.filter(u => !known.has(u.key));
+        if (!list.length) return '';
+        return `
+            <div class="ftth-section-title">Devices without a client <span class="ftth-count">${list.length}</span></div>
+            <div class="ftth-detail-list">${list.map(u => (canEditHere() ? withRemove(onuRowHtml(u, odp), `onu:${u.key}`, u.name || onuLabel(u)) : onuRowHtml(u, odp))).join('')}</div>`;
     }
 
     function odpDetailHtml(odp) {
@@ -712,6 +728,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                     ? `<button type="button" class="btn btn-sm" data-act="move" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Move marker</button>`
                     : `<button type="button" class="btn btn-sm btn-primary" data-act="place" ${editing ? 'disabled' : ''}>${icon('pin', { size: 14 })}Set location</button>`}
                 <button type="button" class="btn btn-sm" data-act="edit-odp" ${editing ? 'disabled' : ''}>${icon('edit', { size: 14 })}Edit ODP</button>
+                <button type="button" class="btn btn-sm btn-danger-outline" data-act="delete-odp" ${editing ? 'disabled' : ''}>${icon('trash', { size: 14 })}Delete</button>
                 ${odp.oltIds.length ? `<a class="btn btn-sm" href="#/olt/${encodeURIComponent(odp.oltIds[0])}/topology">${icon('topology', { size: 14 })}Open in Topology</a>` : ''}
             </div>` : '';
         const loc = odp.coordState === 'ok'
@@ -733,7 +750,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             </dl>
             ${odp.splitterPorts ? `<div class="ftth-bar"><span class="is-${utilizationTone(util)}" style="width:${Math.min(100, util ?? 0)}%"></span></div>` : ''}
             <div class="ftth-derived">
-                <span class="ftth-derived-title">Linked ONUs (derived)</span>
+                <span class="ftth-derived-title">State of the devices</span>
                 <span>${HEALTH_DOT('online')}${fresh ? c.online : '—'}</span>
                 <span>${HEALTH_DOT('down')}${fresh ? c.down : '—'}</span>
                 <span>${HEALTH_DOT('warning')}${fresh ? c.warning : '—'}</span>
@@ -742,8 +759,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             ${!fresh ? `<div class="ftth-note is-warning">${icon('alert', { size: 14 })}<span>Status unknown: ${esc(odp.link.reason || 'poll data not current')}</span></div>` : ''}
             ${actions}
             ${customersOfOdpHtml(odp)}
-            <div class="ftth-section-title">ONUs <span class="ftth-count">${odp.onus.length}</span></div>
-            <div class="ftth-detail-list">${onuListHtml(odp)}</div>`;
+            ${devicesHtml(odp)}`;
     }
 
     const oltName = (id) => state.model?.olts.find(o => o.id === id)?.name ?? (id == null ? null : 'other OLT');
@@ -763,9 +779,14 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         if (!state.assets.installed) return '';
         const list = state.assets.customers.filter(c => c.odpId === odp.id)
             .sort((a, b) => (a.odpPort ?? 999) - (b.odpPort ?? 999) || a.customerCode.localeCompare(b.customerCode));
+        const can = canEditClients();
         return `
             <div class="ftth-section-title">Clients <span class="ftth-count">${list.length}</span></div>
-            <div class="ftth-detail-list">${list.length ? list.map(c => assetRowHtml('customer', c)).join('') : '<div class="ftth-empty-list">No client on this ODP.</div>'}</div>`;
+            ${can ? `<div class="ftth-detail-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-act="put-clients">${icon('plus', { size: 14 })}Add client</button>
+                <button type="button" class="btn btn-sm" data-act="new-client">${icon('user', { size: 14 })}New client</button>
+            </div>` : ''}
+            <div class="ftth-detail-list">${list.length ? list.map(c => (can ? withRemove(assetRowHtml('customer', c), `client:${c.id}`, c.name) : assetRowHtml('customer', c))).join('') : '<div class="ftth-empty-list">No client on this ODP.</div>'}</div>`;
     }
 
     function onuDetailHtml(onu, odp) {
@@ -788,7 +809,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
                 ${onu.description ? `<dt>Description</dt><dd>${esc(onu.description)}</dd>` : ''}
                 <dt>ODP</dt><dd>${odp ? `<a href="#" data-goto-odp="${odp.id}">${esc(odp.name)}</a>` : '<span class="text-muted">Not linked</span>'}</dd>
             </dl>
-            <div class="ftth-note">${icon('info', { size: 14 })}<span>ONUs have no coordinates. ${odp ? (odp.hasCoords ? 'The map shows its ODP.' : 'Its ODP has no location yet.') : 'Link it to an ODP in Topology to place it on the map.'}</span></div>
+            <div class="ftth-note">${icon('info', { size: 14 })}<span>ONUs have no coordinates. ${odp ? (odp.hasCoords ? 'The map shows its ODP.' : 'Its ODP has no location yet.') : 'Put its client on an ODP to see it on the map.'}</span></div>
             ${byOlt ? `<div class="ftth-detail-actions">
                 <a class="btn btn-sm" href="#/olt/${encodeURIComponent(onu.oltId)}/onu/${encodeURIComponent(onu.index)}">${icon('arrowUpRight', { size: 14 })}ONU details</a>
             </div>` : ''}`;
@@ -942,14 +963,15 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         $('#ftth-add-menu').innerHTML = !can ? item('customer', 'user', 'Add client', 'With Find nearest ODP') + item('import', 'upload', 'Import CSV', 'Many clients at once, with preview')
             : state.assets.installed
             ? item('customer', 'user', 'Add client', 'With Find nearest ODP')
-              + item('odp', 'pin', 'Add ODP', 'Stored in Topology')
+              + item('odp', 'pin', 'Add ODP', 'Splitter box of the clients')
+              + item('area', 'layers', 'Add area', 'A group of ODPs')
               + item('odc', 'archive', 'Add ODC', 'Distribution cabinet')
               + item('otb', 'server', 'Add OTB or ODPD', 'Between the OLT and the ODCs')
               + item('point', 'mapPin', 'Add closure, pole, server…', 'Other things on the map')
               + '<div class="menu-sep"></div>'
               + item('mapfile', 'upload', 'Import map file (KMZ)', 'From Google Earth: ODP, ODC, poles, cables')
               + item('import', 'upload', 'Import CSV', 'Many records at once, with preview')
-            : item('odp', 'pin', 'Add ODP', 'Stored in Topology')
+            : item('odp', 'pin', 'Add ODP', 'Splitter box of the clients') + item('area', 'layers', 'Add area', 'A group of ODPs')
               + '<div class="menu-sep"></div><div class="ftth-menu-desc ftth-menu-note">OTB, ODC and clients are not enabled on this server yet.</div>';
     }
 
@@ -977,6 +999,7 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             openMapFileDialog({ onImported: () => { if (!state.destroyed) reloadAll({ fit: true }); } });
             return;
         }
+        if (kind === 'area') { openArea(); return; }
         // Only a client (and a CSV file) needs an OLT; the boxes follow the clients.
         const olt = own ? await chooseOlt(kind === 'import' ? 'Import CSV' : 'Add client') : null;
         if ((own && !olt) || state.destroyed) return;
@@ -996,6 +1019,81 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         else if (kind === 'point') assetPanel.openPoint();
         else if (kind === 'customer') assetPanel.openCustomer(null, olt.id);
         if (window.matchMedia('(max-width: 899px)').matches) page.classList.add('sidebar-collapsed');
+    }
+
+    /* ------------------------------------------------------------ areas, and what is on an ODP */
+    /** Runs a change and loads the map again. A refusal with details gets its own window. */
+    async function change(run, done) {
+        try {
+            await run();
+            if (done) toast({ ...done, tone: 'success' });
+        } catch (err) {
+            if (isConflict(err.body)) await showConflictNotice(err.body);
+            else toast({ title: 'Not changed', message: err.message, tone: 'danger' });
+            return false;
+        }
+        if (!state.destroyed) await reloadAll();
+        return true;
+    }
+
+    function openArea(area = null) {
+        const dlg = openDialog({
+            title: area ? 'Edit area' : 'Add area', width: 420,
+            body: `<div class="input-group"><label for="area-name">Name</label><input class="input-field" id="area-name" maxlength="128" value="${esc(area?.name ?? '')}"></div>
+                <div class="input-group mt-2"><label for="area-text">Description (optional)</label><input class="input-field" id="area-text" maxlength="1000" value="${esc(area?.description ?? '')}"></div>
+                <div class="form-error" role="alert"></div>`,
+            footer: `${area ? '<button type="button" class="btn btn-danger-outline" data-role="delete" style="margin-right:auto">Delete</button>' : ''}<button type="button" class="btn" data-role="cancel">Cancel</button><button type="button" class="btn btn-primary" data-role="ok">Save</button>`
+        });
+        const role = (r) => dlg.footer.querySelector(`[data-role="${r}"]`);
+        role('cancel').onclick = () => dlg.close();
+        role('ok').onclick = async () => {
+            const name = dlg.body.querySelector('#area-name').value.trim();
+            const error = dlg.body.querySelector('.form-error');
+            if (!name) { error.textContent = 'Enter a name.'; return; }
+            role('ok').disabled = true;
+            try {
+                await getJson(`/api/topology/areas${area ? `/${area.id}` : ''}`, { method: area ? 'PATCH' : 'POST', body: JSON.stringify({ name, description: dlg.body.querySelector('#area-text').value.trim() || null }) });
+            } catch (err) { error.textContent = err.message; role('ok').disabled = false; return; }
+            dlg.close();
+            if (!state.destroyed) reloadAll();
+        };
+        if (area) role('delete').onclick = async () => {
+            const odps = state.model.odps.filter(o => o.areaId === area.id).length;
+            if (!await confirmDialog({
+                title: 'Delete area?', message: `<strong>${esc(area.name)}</strong>`, tone: 'danger', confirmLabel: 'Delete area',
+                impacts: [odps ? `Its ${odps} ODP(s) are deleted too.` : 'It has no ODP.', 'If a client is still on one of them, nothing is deleted.', 'Devices are not deleted.']
+            })) return;
+            if (await change(() => getJson(`/api/topology/areas/${area.id}`, { method: 'DELETE' }), { title: 'Area deleted', message: area.name })) dlg.close();
+        };
+    }
+
+    async function deleteOdp(odp) {
+        if (!await confirmDialog({
+            title: 'Delete ODP?', message: `<strong>${esc(odp.name)}</strong>`, tone: 'danger', confirmLabel: 'Delete ODP',
+            impacts: ['If a client is still on it, nothing is deleted.', 'Devices are not deleted; they only lose this ODP.']
+        })) return;
+        change(() => getJson(`/api/topology/odps/${odp.id}`, { method: 'DELETE' }), { title: 'ODP deleted', message: odp.name });
+    }
+
+    async function takeOff(what) {
+        const [kind, ...rest] = what.split(':');
+        const id = rest.join(':');
+        const row = kind === 'client' ? state.assets.customerById.get(Number(id)) : findOnu(id)?.onu;
+        if (!row) return;
+        if (!await confirmDialog({
+            title: 'Take off this ODP?', message: `<strong>${esc(row.name || onuLabel(row))}</strong>`, tone: 'warning', confirmLabel: 'Take off',
+            impacts: ['Its port becomes free.', kind === 'client' ? 'The client stays, without an ODP. The device keeps working.' : 'The device keeps working.']
+        })) return;
+        change(() => (kind === 'client' ? saveOdp([row.id], null)
+            : getJson(`/api/topology/olts/${encodeURIComponent(row.oltId)}/onus/bulk-assign`, { method: 'POST', body: JSON.stringify({ onuIndexes: [row.index], odpId: null }) })));
+    }
+
+    /** A new client on this ODP. Its OLT is that of the ODP, when there is one only. */
+    async function newClientOn(odp) {
+        const olt = odp.oltIds.length === 1 ? { id: odp.oltIds[0] } : await chooseOlt('New client');
+        if (!olt || state.destroyed) return;
+        state.selected = null;
+        assetPanel.openCustomer(null, olt.id, odp.id);
     }
 
     function startPick(label, cb) {
@@ -1236,6 +1334,10 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         const exp = t.closest('[data-export]');
         if (exp) { if (!exp.disabled) runExport(exp.dataset.export); return; }
         if (t.closest('[data-act="cancel-pick"]')) { cancelPick(); return; }
+        const area = t.closest('[data-area]');
+        if (area) { const a = state.model.areas.find(x => String(x.id) === area.dataset.area); if (a && canEditHere()) openArea(a); return; }
+        const remove = t.closest('[data-remove]');
+        if (remove) { takeOff(remove.dataset.remove); return; }
         const assetRow = t.closest('[data-asset]');
         if (assetRow) { const [k, id] = assetRow.dataset.asset.split(':'); selectAsset(k, Number(id)); return; }
         const gotoAsset = t.closest('[data-goto-asset]');
@@ -1272,6 +1374,14 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
         if (act === 'edit-odp' && state.selected?.kind === 'odp' && canEditHere() && !state.edit) {
             const odp = findOdp(state.selected.id);
             if (odp) assetPanel.openOdp(odp);
+            return;
+        }
+        if (['put-clients', 'new-client', 'delete-odp'].includes(act) && state.selected?.kind === 'odp' && !state.edit) {
+            const odp = findOdp(state.selected.id);
+            if (!odp) return;
+            if (act === 'delete-odp') deleteOdp(odp);
+            else if (act === 'new-client') newClientOn(odp);
+            else if (await openAssignClients(odp) && !state.destroyed) reloadAll();
             return;
         }
         if ((act === 'move' || act === 'place') && state.selected?.kind === 'odp' && canEditHere() && !state.edit) {
@@ -1408,11 +1518,12 @@ export function renderFtthMapPage({ appView, oltId = null, params = null }) {
             state.loadError = err;
             toast({ title: 'Map could not be loaded', message: err.message, tone: 'danger' });
         }
-        const wanted = Number(params?.get('client')) || null;
+        const wanted = Number(params?.get('client')) || null, wantedOdp = Number(params?.get('odp')) || null;
         await reloadAll({ fit: true });
         if (state.destroyed) return;
         if (state.map && worksOutside(store.currentUser)) showMe(false);
         if (wanted && state.assets.customerById.has(wanted)) selectAsset('customer', wanted);
+        else if (wantedOdp && findOdp(wantedOdp)) selectOdp(wantedOdp);
         const every = state.config?.liveRefreshMs || 30000;
         state.timer = setInterval(refreshLive, every);
     })();

@@ -16,6 +16,7 @@ import { renderMyAccountPage } from '../pages/my-account.js';
 import { initializePushNotifications } from './push.js';
 import { renderActivityLogPage } from '../pages/activity-log.js';
 import { renderBackupPage } from '../pages/backup.js';
+import { renderServerUpdatePage } from '../pages/server-update.js';
 import { store } from './store.js';
 import { hasOltAccess, hasRouterAccess, canSeeAlerts, canSeeCustomers, canSeeJobs, canManagePlans, isSuperAdmin } from '../utils/roles.js';
 import { renderOltPonParametersPage } from '../pages/olt-pon-parameters.js';
@@ -43,6 +44,7 @@ const routes = {
     '#/my-account': renderMyAccountPage,
     '#/activity-log': renderActivityLogPage,
     '#/backup': renderBackupPage,
+    '#/server': renderServerUpdatePage,
     '#/olts': renderOltListPage,
     '#/map': renderMapPage,
     '#/clients': renderClientsPage,
@@ -65,7 +67,7 @@ const NEEDS = [
     [/^#\/clients?$/, canSeeCustomers],
     [/^#\/jobs?$/, canSeeJobs],
     [/^#\/plans$/, canManagePlans],
-    [/^#\/(users|areas|backup|activity-log)$/, isSuperAdmin],
+    [/^#\/(users|areas|backup|server|activity-log)$/, isSuperAdmin],
 ];
 
 const appView = document.getElementById('app-view');

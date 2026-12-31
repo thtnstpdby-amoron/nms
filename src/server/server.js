@@ -96,6 +96,8 @@ const CLIENT_DIR = path.join(__dirname, '../../client');
 const DIST_DIR = path.join(__dirname, '../../dist');
 const isProduction = process.env.NODE_ENV === 'production';
 
+const serverUpdateRoutes = require('./routes/serverUpdate.js');
+
 const app = express();
 
 // X-Forwarded-For / -Proto are believed only when the request really comes
@@ -122,6 +124,7 @@ const customers = createCustomerService({ oltStore, deviceStore, getOltConnectio
 app.use('/api/customers', createCustomersRouter({ customers }));
 app.use('/api/billing', createBillingRouter());
 app.use('/api/jobs', createJobsRouter({ customers }));
+app.use('/api/server', serverUpdateRoutes);
 app.use('/api/problems', createProblemsRouter({ oltStore, getOltConnection }));
 
 app.get('/setup', (req, res) => {

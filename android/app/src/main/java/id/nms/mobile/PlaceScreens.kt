@@ -94,20 +94,24 @@ class AssetScreen(app: MainActivity, private val a: Asset, private val id: Long)
             }
         }
         val children = n.children(a, id)
+        if (a == Asset.ODP) {
+            heading(tr("Clients"), if (n.canEditClients) ui.chip(tr("Change…"), true) { v -> odpClientsMenu(app, v, n, light) { refresh() } } else null)
+            if (children.isEmpty()) add(ui.text(tr("No client is connected."), 14f, colors.muted))
+        }
         if (children.isNotEmpty()) {
-            heading(if (a == Asset.ODP) tr("Clients") else tr("Connected here"))
+            if (a != Asset.ODP) heading(tr("Connected here"))
             add(group(children.sortedWith(compareBy(NATURAL) { (it.second.str("odpPort") ?: "") + " " + n.name(it.first, it.second) }).map { (k, c) ->
                 val s = n.state(k, c)
                 Row(n.name(k, c), if (k == Asset.ODP) ports(c) ?: "" else listOfNotNull(c.str("odpPort")?.let { tr("Port %s", it) }, c.str("code") ?: c.str("customerCode")).joinToString(" · "), healthLabel(s), colors.health(s), icon = k.icon, pill = true) { openAsset(app, k, c.optLong("id"), n.name(k, c)) }
             }))
         }
         if (a == Asset.ODP && sees) {
-            val onus = n.onus(light)
+            // A device with a client is above already, as that client.
+            val known = children.mapNotNull { (_, c) -> c.str("onuIndex")?.let { c.optString("oltId") to it } }.toSet()
+            val onus = n.onus(light).filter { it !in known }
             onus.map { it.first }.distinct().filter { live.onus[it] == null }.forEach { live.send("get-olt-detail", "id" to it) }
-            // An ODP of one OLT gets ONUs of that OLT; otherwise the user says which.
-            val one = light.optJSONArray("oltIds").strings().singleOrNull()
-            heading("ONU", if (n.canEdit) ui.chip(tr("Assign ONUs"), true) { v -> withOlt(app, v, n, one) { app.push(AssignScreen(app, it, id, n.name(a, o))) } } else null)
-            add(if (onus.isEmpty()) ui.text(tr("No ONU is assigned."), 14f, colors.muted) else group(onus.map { (olt, i) ->
+            if (onus.isNotEmpty()) heading(tr("Devices without a client"))
+            if (onus.isNotEmpty()) add(group(onus.map { (olt, i) ->
                 val onu = live.onus[olt]?.find { it.index == i }
                 Row(onu?.name ?: i, onu?.pon?.let { "PON $it" } ?: "", onu?.let { statusLabel(it.status) } ?: "", onu?.let { colors.status(it.status) }, icon = R.drawable.ic_onu) { app.push(OnuScreen(app, olt, i, onu?.name ?: i)) }
             }))
@@ -275,7 +279,7 @@ class TopologyScreen(app: MainActivity, private var oltId: String?) : PageScreen
         Action(R.drawable.ic_plus, tr("Add")) { v ->
             val n = all.value ?: return@Action
             showFree = true          // what is added has no client and so no OLT yet
-            ui.menu(v, listOf(Item(tr("Area"), R.drawable.ic_map_pin) { area(n, null) }) + listOf(Asset.ODP, Asset.ODC, Asset.OTB).filter { it == Asset.ODP || n.installed }.map { a -> Item(a.label, a.icon) { assetForm(app, a, JSONObject()) } })
+            ui.menu(v, listOf(Item(tr("Area"), R.drawable.ic_map_pin) { areaForm(app, n, null) }) + listOf(Asset.ODP, Asset.ODC, Asset.OTB).filter { it == Asset.ODP || n.installed }.map { a -> Item(a.label, a.icon) { assetForm(app, a, JSONObject()) } })
         })
 
     override fun build() {
@@ -288,7 +292,7 @@ class TopologyScreen(app: MainActivity, private var oltId: String?) : PageScreen
         fun fact(label: String, value: String) = ui.surface(ui.column(ui.text(value, 20f, bold = true), ui.text(label, 13f, colors.muted), gap = 3), 14)
         fun count(a: Asset) = "${n.all(a).count(::mine)}"
         add(ui.grid(listOf(fact("OTB", count(Asset.OTB)), fact("ODC", count(Asset.ODC)), fact("ODP", count(Asset.ODP)), fact(tr("Clients"), count(Asset.CUSTOMER)), fact(tr("Areas"), "${areasOf(n).size}"), fact(tr("Ports used"), if (size == 0) "–" else "${used * 100 / size}%")), 3, 10))
-        if (oltId == null && n.withoutOdp > 0) add(group(listOf(Row(tr("%d ONUs without ODP", n.withoutOdp), tr("Open an ODP to assign them."), icon = R.drawable.ic_onu, tone = colors.warning))))
+        if (oltId == null && n.withoutOdp > 0) add(group(listOf(Row(tr("%d ONUs without ODP", n.withoutOdp), tr("Connect their clients to an ODP."), icon = R.drawable.ic_onu, tone = colors.warning))))
         if (superAdmin && oltId != null) add(group(listOf(Row(tr("Linked routers"), linked.value?.let { ids -> ids.mapNotNull { live.router(it)?.name }.joinToString().ifEmpty { tr("None") } } ?: tr("Loading…"), icon = R.drawable.ic_router) { routers() })))
         add(ui.search(tr("Search…")) { query = it; drawList(n) }.apply { if (query.isNotEmpty()) setText(query) })
         add(ui.chips(listOf(ui.chip(tr("By area"), !byCable) { byCable = false; update() }, ui.chip(tr("By cable (OTB, ODC, ODP)"), byCable) { byCable = true; update() }) +
@@ -324,7 +328,7 @@ class TopologyScreen(app: MainActivity, private var oltId: String?) : PageScreen
         } else for (a in areasOf(n).sortedBy { it.optString("name") }) {
             val here = odps.filter { it.optLong("areaId") == a.optLong("id") }
             if (query.isNotEmpty() && here.isEmpty()) continue
-            put(ui.heading(listOfNotNull(a.optString("name"), n.oltName(a.optString("oltId")).takeIf { several }).joinToString(" · "), ui.iconButton(R.drawable.ic_edit, tr("Edit"), colors.muted) { area(n, a) }), 18)
+            put(ui.heading(listOfNotNull(a.optString("name"), n.oltName(a.optString("oltId")).takeIf { several }).joinToString(" · "), ui.iconButton(R.drawable.ic_edit, tr("Edit"), colors.muted) { areaForm(app, n, a) }), 18)
             put(if (here.isEmpty()) ui.text(tr("No ODP yet."), 14f, colors.muted) else group(here.map { row(Asset.ODP, it) }))
         }
         if (box.childCount == 0) put(if (query.isNotEmpty()) ui.empty(tr("Nothing found"), icon = R.drawable.ic_topology) else if (byCable) ui.empty(tr("Nothing here yet"), icon = R.drawable.ic_topology) else ui.empty(tr("No areas yet"), tr("An area groups the ODPs of a village or street. Start with “Add”."), R.drawable.ic_map_pin))
@@ -339,41 +343,4 @@ class TopologyScreen(app: MainActivity, private var oltId: String?) : PageScreen
             Api.call(app.session!!, "PUT", "/api/topology/olts/${enc(olt)}/routers", json("routerIds" to JSONArray(v["routerIds"]!!.split("\n").filter { it.isNotEmpty() })))
         })
     }
-
-    private fun area(n: Network, a: JSONObject?) = app.push(object : FormScreen(app, a?.optString("name") ?: tr("Add area"), listOf(Field("name", tr("Name"), value = a?.str("name") ?: "", required = true), Field("description", tr("Description"), Kind.LINES, a?.str("description") ?: ""),
-        Field("oltId", tr("Its ODPs belong to"), Kind.SELECT, a?.str("oltId") ?: "", listOf(Option("", tr("The OLT of their clients"))) + n.olts.map { Option(it.optString("id"), it.str("name") ?: it.optString("id")) })), save = { v ->
-        val olt = v["oltId"]!!
-        val body = json("name" to v["name"], "description" to v["description"], "oltId" to olt.ifEmpty { JSONObject.NULL })
-        if (a == null) Api.call(app.session!!, "POST", if (olt.isEmpty()) "/api/topology/areas" else "/api/topology/olts/${enc(olt)}/areas", body) else Api.call(app.session!!, "PATCH", "/api/topology/areas/${a.optLong("id")}", body)
-    }) {
-        override fun actions() = if (a == null) emptyList() else listOf(Action(R.drawable.ic_trash, tr("Delete")) {
-            app.confirm(tr("Delete %s?", a.optString("name")), tr("All ODPs of this area are deleted too. Their ONUs are kept."), tr("Delete"), danger = true) { app.background({ Api.call(app.session!!, "DELETE", "/api/topology/areas/${a.optLong("id")}") }) { app.back() } }
-        })
-    })
-}
-
-
-/** Tick the ONUs that hang on one ODP. */
-class AssignScreen(app: MainActivity, private val oltId: String, private val odpId: Long, name: String) : ListScreen(app, name) {
-    private val chosen = HashSet<String>()
-    private var query = ""
-    private var unassigned = true
-    private val chips by lazy { FrameLayout(app) }
-    private val save by lazy { ui.button("", Style.PRIMARY, R.drawable.ic_check) { store() } }
-    override val subtitle get() = tr("Assign ONUs")
-    override fun refresh() { live.send("get-olt-detail", "id" to oltId) }
-    override fun header(): View = ui.column(ui.search(tr("Name, serial, ODP, PPPoE…")) { query = it; update() }, chips, save, gap = 10).also { drawChips() }
-    private fun drawChips() { chips.removeAllViews(); chips.addView(ui.chips(listOf(ui.chip(tr("Without ODP"), unassigned) { unassigned = true; drawChips(); update() }, ui.chip(tr("All"), !unassigned) { unassigned = false; drawChips(); update() }))) }
-
-    override fun update() {
-        save.text = tr("Assign %d ONUs", chosen.size)
-        ui.enable(save, chosen.isNotEmpty())
-        super.update()
-    }
-
-    override fun rows() = live.onus[oltId].orEmpty().filter { o ->
-        o.text("odpId") != "$odpId" && (!unassigned || o.text("odpId") == null || o.index in chosen) && (query.isEmpty() || listOf(o.name, o.text("displaySerial"), o.text("serial"), o.text("pppoeUsername"), o.pon).any { it?.lowercase()?.contains(query) == true })
-    }.map { o -> Row(o.name, listOfNotNull(o.pon?.let { "PON $it" }, o.text("odpName"), o.text("displaySerial") ?: o.text("serial")).joinToString(" · "), checked = o.index in chosen, choose = true) { if (!chosen.remove(o.index)) chosen += o.index; update() } }
-
-    private fun store() = app.background({ api("POST", "/api/topology/olts/${enc(oltId)}/onus/bulk-assign", json("onuIndexes" to JSONArray(chosen), "odpId" to odpId)) }) { app.toast(tr("Saved")); app.back() }
 }

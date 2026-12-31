@@ -6,6 +6,13 @@ SERVICE_USER="nms"
 ENV_FILE="${INSTALL_DIR}/.env.production"
 BACKUP_DIR="${INSTALL_DIR}/backups"
 
+# Update from the web page or the app, see web_update_run.
+UPDATE_STATE="/var/lib/nms-update"
+UPDATE_REQUEST="${INSTALL_DIR}/.update-request"
+REPO_PATTERN='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$'
+WEB_UPDATE=""
+WEB_STARTED=""
+
 WORK_DIR=""
 
 cleanup() {
@@ -22,9 +29,25 @@ load_env() {
         exit 1
     fi
 
-    set -a
-    source "$ENV_FILE"
-    set +a
+    # Read, never executed: the service user can write this file, and root runs
+    # this command.
+    local line
+    local key
+    local value
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[2]}"
+        value="${BASH_REMATCH[3]}"
+        [[ "$key" =~ ^(NODE_ENV|TRUST_PROXY|(DB|NMS|API|OLT|ONU|INTERNAL|VAPID|FCM|CREDENTIAL|BACKUP|BILLING|SATELLITE)_[A-Z0-9_]+)$ ]] || continue
+        if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ || "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+            value="${BASH_REMATCH[1]}"
+        fi
+        export "${key}=${value}"
+    done < "$ENV_FILE"
+
+    # Root changes the owner of this folder: not a choice of the service user.
+    [[ -z "$WEB_UPDATE" ]] || BACKUP_DIR="${INSTALL_DIR}/backups"
 }
 
 prompt_github_token() {
@@ -248,8 +271,9 @@ cmd_restore() {
 
 # This command itself is a copy outside the installation folder.
 refresh_command() {
-    if [[ -f "${INSTALL_DIR}/installer/bin/nms" ]]; then
-        install -m 755 "${INSTALL_DIR}/installer/bin/nms" /usr/local/bin/nms.new
+    local from="${1:-$INSTALL_DIR}"
+    if [[ -f "${from}/installer/bin/nms" ]]; then
+        install -m 755 "${from}/installer/bin/nms" /usr/local/bin/nms.new
         mv -f /usr/local/bin/nms.new /usr/local/bin/nms
     fi
 }
@@ -582,7 +606,6 @@ cmd_update() {
     local releases
     local latest_tag
     local latest_url
-    local work
 
     fetch_releases || exit 1
     releases="$RELEASES"
@@ -605,7 +628,26 @@ cmd_update() {
         exit 0
     fi
 
+    lock_updates
+    apply_update "$latest_tag" "$latest_url"
+}
+
+# One update at a time, from the terminal or from the web page.
+lock_updates() {
+    exec 9>/run/nms-update.lock
+    if ! flock -n 9; then
+        echo "Another update is running." >&2
+        exit 1
+    fi
+}
+
+apply_update() {
+    local latest_tag="$1"
+    local latest_url="$2"
+    local work
+
     echo
+    step "Making a backup"
     cmd_backup pre-update
 
     work=$(mktemp -d)
@@ -613,6 +655,7 @@ cmd_update() {
 
     echo
     echo "Downloading ${latest_tag}..."
+    step "Downloading ${latest_tag}"
 
     local -a auth=()
     [[ -n "$GITHUB_TOKEN" ]] && auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
@@ -657,6 +700,7 @@ cmd_update() {
 
     echo
     echo "Saving current version for rollback..."
+    step "Keeping a copy of the version in use"
 
     rm -rf "${INSTALL_DIR}.previous"
 
@@ -666,9 +710,23 @@ cmd_update() {
 
     echo
     echo "Stopping service..."
+    step "Installing. The server is off for a moment"
+
+    # From here on a failure needs a rollback.
+    [[ -n "$WEB_UPDATE" ]] && touch "${UPDATE_STATE}/stopped"
 
     systemctl stop nms
     systemctl stop nms-api || true
+
+    # The folder belongs to the service user. Root must not follow a link in it
+    # to a file somewhere else.
+    local name
+    for name in .env.production VERSION backups src src/data api; do
+        if [[ -L "${INSTALL_DIR}/${name}" ]]; then
+            echo "${INSTALL_DIR}/${name} is a link. Not updating." >&2
+            exit 1
+        fi
+    done
 
     echo
     echo "Installing release..."
@@ -711,12 +769,17 @@ cmd_update() {
         printf 'INTERNAL_API_KEY=%s\n' "$generated_key" >> "$ENV_FILE"
 
         echo
-        echo "Generated a new API key (save it now, the other program needs it):"
-        echo "$generated_key"
+        if [[ -n "$WEB_UPDATE" ]]; then
+            echo "Generated a new API key. See it with: nms api-key show"
+        else
+            echo "Generated a new API key (save it now, the other program needs it):"
+            echo "$generated_key"
+        fi
     fi
 
     echo
     echo "Installing dependencies..."
+    step "Installing the parts it needs"
 
     cd "$INSTALL_DIR"
 
@@ -738,6 +801,7 @@ cmd_update() {
 
     echo
     echo "Applying database schema..."
+    step "Updating the database"
 
     if ! PGPASSWORD="$DB_PASSWORD" psql \
         -v ON_ERROR_STOP=1 \
@@ -756,11 +820,11 @@ cmd_update() {
     echo "Refreshing systemd units..."
 
     sed "s|__INSTALL_DIR__|${INSTALL_DIR}|g; s|__SERVICE_USER__|${SERVICE_USER}|g" \
-        "${INSTALL_DIR}/installer/systemd/nms.service" \
+        "${work}/release/installer/systemd/nms.service" \
         > /etc/systemd/system/nms.service
 
     sed "s|__INSTALL_DIR__|${INSTALL_DIR}|g; s|__SERVICE_USER__|${SERVICE_USER}|g" \
-        "${INSTALL_DIR}/installer/systemd/nms-api.service" \
+        "${work}/release/installer/systemd/nms-api.service" \
         > /etc/systemd/system/nms-api.service
 
     echo
@@ -786,17 +850,222 @@ cmd_update() {
 
     echo
     echo "Restarting services..."
+    step "Starting the new version"
+
+    # From the download, which only root can write.
+    refresh_command "${work}/release"
+    if [[ -f "${UPDATE_STATE}/repo" ]]; then
+        /usr/local/bin/nms web-update refresh || true
+    fi
 
     systemctl daemon-reload
 
     restart_service_or_fail nms
     restart_service_or_fail nms-api
 
-    refresh_command
+    if [[ -n "$WEB_UPDATE" ]] && ! server_answers; then
+        echo "The new version does not answer." >&2
+        exit 1
+    fi
 
     echo
     echo "Update complete."
     echo "Now running ${latest_tag}."
+}
+
+# ---------------------------------------------------------------------------
+# Update from the web page or the app.
+#
+# The NMS service has no rights to do this. It writes the wanted version to
+# UPDATE_REQUEST; nms-update.path sees the file and starts nms-update.service,
+# which runs "nms web-update run" as root. Everything the service user can
+# write is treated as untrusted: only the version number is read from it, and it
+# must be an official release, newer than the one in use. Where the releases
+# are is kept in UPDATE_STATE, which only root can write.
+# ---------------------------------------------------------------------------
+
+# Shown on the web page. Does nothing for an update from the terminal.
+step() {
+    [[ -z "$WEB_UPDATE" ]] || web_status running "$1" ""
+}
+
+web_status() {
+    local file="${UPDATE_STATE}/status.json"
+    local finished="null"
+    [[ "$1" == "running" ]] || finished="\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
+    printf '{"state":"%s","tag":"%s","step":"%s","message":"%s","startedAt":"%s","finishedAt":%s}\n' \
+        "$1" "$WEB_UPDATE" "$2" "$3" "$WEB_STARTED" "$finished" > "${file}.new"
+    chgrp "$SERVICE_USER" "${file}.new"
+    chmod 640 "${file}.new"
+    mv -f "${file}.new" "$file"
+}
+
+server_answers() {
+    local i
+    for i in $(seq 1 30); do
+        if systemctl is-active --quiet nms && curl -s -o /dev/null --max-time 3 http://127.0.0.1:8081/; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
+
+web_update_units() {
+    cat > /etc/systemd/system/nms-update.service <<EOF
+[Unit]
+Description=NMS update, asked for on the web page or in the app
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/local/bin/nms web-update run
+TimeoutStartSec=3600
+EOF
+    cat > /etc/systemd/system/nms-update.path <<EOF
+[Unit]
+Description=Waits for an NMS update asked for on the web page or in the app
+
+[Path]
+PathExists=${UPDATE_REQUEST}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+}
+
+web_update_on() {
+    load_env
+
+    local repo="${NMS_REPO_OWNER:-}/${NMS_REPO_NAME:-}"
+    if [[ ! "$repo" =~ $REPO_PATTERN ]]; then
+        echo "NMS_REPO_OWNER and NMS_REPO_NAME are not set in ${ENV_FILE}." >&2
+        exit 1
+    fi
+
+    mkdir -p "$UPDATE_STATE"
+    chown "root:${SERVICE_USER}" "$UPDATE_STATE"
+    chmod 750 "$UPDATE_STATE"
+    rm -rf -- "$UPDATE_REQUEST"
+    web_update_units
+    systemctl enable --now nms-update.path
+    echo "$repo" > "${UPDATE_STATE}/repo"
+    chmod 644 "${UPDATE_STATE}/repo"
+
+    echo "SA(HAL) users can now update the server on the web page and in the app."
+    echo "Releases come from: github.com/${repo}"
+    echo "Turn it off with: nms web-update off"
+}
+
+web_update_off() {
+    systemctl disable --now nms-update.path 2>/dev/null || true
+    rm -f /etc/systemd/system/nms-update.path /etc/systemd/system/nms-update.service
+    rm -f "${UPDATE_STATE}/repo"
+    systemctl daemon-reload
+    echo "The server can no longer be updated from the web page or the app."
+}
+
+# Started by nms-update.service.
+web_update_run() {
+    local tag
+    local repo
+    local current
+    local url
+    local result=0
+
+    # Taken away first: the path unit starts again while the file is there.
+    tag=$(timeout 2 head -c 64 "$UPDATE_REQUEST" 2>/dev/null | head -n 1 || true)
+    rm -rf -- "$UPDATE_REQUEST"
+
+    [[ -f "${UPDATE_STATE}/repo" ]] || exit 1
+    if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "The asked version is not a version number." >&2
+        exit 1
+    fi
+
+    lock_updates
+    WEB_UPDATE="$tag"
+    WEB_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    rm -f "${UPDATE_STATE}/stopped"
+    : > "${UPDATE_STATE}/update.log"
+    chgrp "$SERVICE_USER" "${UPDATE_STATE}/update.log"
+    chmod 640 "${UPDATE_STATE}/update.log"
+    exec > "${UPDATE_STATE}/update.log" 2>&1
+    step "Looking for ${tag}"
+
+    # In a shell of its own, so that a failed step comes back here.
+    set +e
+    (
+        set -e
+        trap cleanup EXIT
+        load_env
+        repo=$(cat "${UPDATE_STATE}/repo")
+        [[ "$repo" =~ $REPO_PATTERN ]]
+        NMS_REPO_OWNER="${repo%%/*}"
+        NMS_REPO_NAME="${repo##*/}"
+        GITHUB_TOKEN=""
+
+        current=$(cmd_version)
+        if [[ "$current" =~ ^v[0-9] && "$(printf '%s\n%s\n' "$tag" "$current" | sort -V | tail -n 1)" == "$current" ]]; then
+            echo "${tag} is not newer than ${current}." >&2
+            exit 1
+        fi
+
+        RELEASES=$(get_releases "")
+        url=$(printf '%s' "$RELEASES" | parse_releases | awk -F '\t' -v tag="$tag" '$1 == tag && $2 == "false" { print $3; exit }')
+        if [[ "${url,,}" != "https://api.github.com/repos/${repo,,}/"* ]]; then
+            echo "${tag} is not an official release of ${repo}." >&2
+            exit 1
+        fi
+        apply_update "$tag" "$url"
+    )
+    result=$?
+    set -e
+
+    if [[ "$result" -eq 0 ]]; then
+        web_status done "" ""
+        return
+    fi
+    if [[ ! -f "${UPDATE_STATE}/stopped" ]]; then
+        web_status failed "" "The update was not started. The server still runs the old version, nothing was changed."
+        exit 1
+    fi
+
+    echo
+    echo "The update failed. Going back to the old version..."
+    step "The new version did not work. Going back to the old one"
+    set +e
+    (
+        set -e
+        cmd_rollback
+        server_answers
+    )
+    result=$?
+    set -e
+    if [[ "$result" -eq 0 ]]; then
+        web_status rolled_back "" "The new version did not start. The server runs the old version again."
+    else
+        web_status broken "" "The new version did not start, and going back failed too. Look at the server: nms status"
+    fi
+    exit 1
+}
+
+cmd_web_update() {
+    case "${1:-}" in
+        on) web_update_on ;;
+        off) web_update_off ;;
+        refresh) web_update_units ;;
+        run) web_update_run ;;
+        *)
+            if [[ -f "${UPDATE_STATE}/repo" ]]; then
+                echo "on (releases of $(cat "${UPDATE_STATE}/repo"))"
+            else
+                echo "off"
+            fi
+            echo "Usage: nms web-update on | off"
+            ;;
+    esac
 }
 
 cmd_rollback() {
@@ -965,6 +1234,8 @@ cmd_uninstall() {
 
     rm -f /etc/systemd/system/nms.service
     rm -f /etc/systemd/system/nms-api.service
+    web_update_off
+    rm -rf "$UPDATE_STATE"
 
     systemctl daemon-reload
 
@@ -1015,6 +1286,7 @@ Commands:
 
   nms update --check
   nms update
+  nms web-update on | off     update from the web page and the app
 
   nms rollback
 
@@ -1075,6 +1347,11 @@ case "${1:-}" in
         else
             cmd_update
         fi
+        ;;
+
+    web-update)
+        shift
+        cmd_web_update "${1:-}"
         ;;
 
     rollback)

@@ -103,7 +103,7 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
                     ${field('technicianNotes', 'Notes for the technician', `<textarea class="input-field" id="cf-technicianNotes" data-f="technicianNotes" rows="2" maxlength="4000">${esc(c.technicianNotes ?? '')}</textarea>`, 'span-2')}`)}
                 ${part('Connection', `
                     <div class="span-2" ${oneNetwork ? 'hidden' : ''}>${select('oltId', 'Network (OLT)', choices.networks.map(n => option(n.id, n.name, n.id === c.oltId)).join(''))}</div>
-                    ${select('odpId', 'ODP', '')}
+                    ${field('odpId', 'ODP', '<div class="flex-row gap-2"><select class="input-field grow" id="cf-odpId" data-f="odpId"></select><button type="button" class="btn" data-role="odp-map">Map…</button></div>')}
                     ${select('odpPort', 'ODP port', '')}
                     ${select('onuIndex', 'Device', '', 'span-2')}`)}
                 <fieldset class="form-part"><legend>Place on the map</legend><div data-role="picker"></div><span class="field-error" data-error="latitude" hidden></span></fieldset>
@@ -139,6 +139,15 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
         f('oltId').onchange = fillNetwork;
         f('odpId').onchange = () => fillPorts();
         fillNetwork();
+        dlg.body.querySelector('[data-role="odp-map"]').onclick = async () => {
+            const { openOdpPicker } = await import('./odpPicker.js');
+            const now = Number(f('odpId').value) || null;
+            const r = await openOdpPicker({ client: { name: f('name').value.trim(), ...picker.getValue(), odpId: now, odpPort: Number(f('odpPort').value) || null }, odps: choices.odps.map(o => (o.id === c.odpId ? { ...o, takenPorts: o.takenPorts.filter(p => p !== c.odpPort) } : o)) });
+            if (!r) return;
+            f('odpId').value = r.odpId;
+            fillPorts();
+            f('odpPort').value = r.odpPort ?? '';
+        };
 
         dlg.footer.querySelector('[data-role="cancel"]').onclick = () => dlg.close(null);
         dlg.body.querySelector('form').onsubmit = (e) => { e.preventDefault(); ok.click(); };

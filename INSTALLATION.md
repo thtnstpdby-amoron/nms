@@ -104,6 +104,19 @@ releases for your deployment, ignore `nms update` and redeploy by replacing
 Then run `npm ci --omit=dev`, apply `src/db/schema.sql` (it can be run again
 safely) and restart the service.
 
+### Updating from the web page or the app
+
+SA(HAL) can install a new release without a terminal: **Server Update** in the
+web menu, or **More > Server update** in the app. Turn it on once, as root:
+
+```bash
+nms web-update on       # new installs have it on already
+nms web-update off      # turns it off again
+```
+
+An older installation needs `nms update` in a terminal one last time, then
+`nms web-update on`. How it works is in `installer/README.md`.
+
 ## Verifying the install
 
 ```bash

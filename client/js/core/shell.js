@@ -139,7 +139,7 @@ const NAV_GROUP_PAGES = {
     'olt-monitoring': ['pon-grid', 'topology', 'pon-parameters'],
     network: ['routers', ...ROUTER_PAGES],
     clients: ['clients', 'client', 'plans'],
-    operations: ['notifications', 'jobs', 'job', 'activity-log', 'backup'],
+    operations: ['notifications', 'jobs', 'job', 'activity-log', 'backup', 'server'],
     system: ['my-account', 'users', 'areas', 'app']
 };
 
@@ -264,7 +264,8 @@ function navHtml() {
             ${alerts ? navItem({ href: '#/notifications', label: 'Alerts', iconName: 'bell', active: page === 'notifications', badge: unread }) : ''}
             ${canSeeJobs(user()) ? navItem({ href: '#/jobs', label: 'Jobs (Beta)', iconName: 'list', active: page === 'jobs' || page === 'job' }) : ''}
             ${isAdmin() ? navItem({ href: '#/activity-log', label: 'Activity Log', iconName: 'activity', active: page === 'activity-log' }) : ''}
-            ${isAdmin() ? navItem({ href: '#/backup', label: 'Backup & Restore', iconName: 'archive', active: page === 'backup' }) : ''}`
+            ${isAdmin() ? navItem({ href: '#/backup', label: 'Backup & Restore', iconName: 'archive', active: page === 'backup' }) : ''}
+            ${isAdmin() ? navItem({ href: '#/server', label: 'Server Update', iconName: 'download', active: page === 'server' }) : ''}`
     }));
 
     groups.push(navSection({
@@ -364,7 +365,7 @@ function crumbs() {
     } else {
         const LABELS = {
             map: ['Overview', 'FTTH Map'], clients: ['', 'Clients'], plans: ['Clients', 'Service Plans'], jobs: ['Operations', 'Jobs'], app: ['System', 'Android App'],
-            notifications: ['Operations', 'Alerts'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'],
+            notifications: ['Operations', 'Alerts'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'], server: ['Operations', 'Server Update'],
             'my-account': ['System', 'My Account'], users: ['System', 'User Management'], areas: ['System', 'Areas']
         };
         const [section, label] = LABELS[p] ?? ['', 'Page'];
@@ -533,7 +534,7 @@ function paletteEntries(query) {
         ...(hasOltAccess(user()) ? [{ label: 'OLT Devices', href: '#/olts', icon: 'olt' }] : []),
         ...(!noRouters() ? [{ label: 'Routers', href: '#/routers', icon: 'router' }] : []),
         ...(canSeeAlerts(user()) ? [{ label: 'Alerts', href: '#/notifications', icon: 'bell' }] : []),
-        ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'Areas', href: '#/areas', icon: 'mapPin' }] : []),
+        ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'Server Update', href: '#/server', icon: 'download' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'Areas', href: '#/areas', icon: 'mapPin' }] : []),
         ...(canManagePlans(user()) ? [{ label: 'Service Plans', href: '#/plans', icon: 'tag' }] : []),
         ...(canSeeJobs(user()) ? [{ label: 'Jobs', href: '#/jobs', icon: 'list' }] : []),
         { label: 'Android App', href: '#/app', icon: 'download' },

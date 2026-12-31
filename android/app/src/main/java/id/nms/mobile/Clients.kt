@@ -236,6 +236,8 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
         val net = c.optJSONObject("network")
         ui.menu(v, listOfNotNull(
             Item(tr("Edit"), R.drawable.ic_edit) { clientForm(app, id) }.takeIf { d.optBoolean("canEdit") },
+            Item(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), Asset.ODP.icon) { assignOdp(app, c) }.takeIf { d.optBoolean("canEdit") },
+            Item(tr("Take off the ODP"), R.drawable.ic_unplug) { takeOffOdp(app, id, c.optString("name")) { refresh() } }.takeIf { d.optBoolean("canEdit") && c.str("odpId") != null },
             Item(if (Roles.canAssignJobs(role)) tr("New job") else tr("Request a job"), R.drawable.ic_list) { jobFor(c) }.takeIf { Roles.canAssignJobs(role) || Roles.canRequestJobs(role) },
             Item(tr("Show on the map"), R.drawable.ic_map_pin) { app.push(MapScreen(app, null, Asset.CUSTOMER to id)) }.takeIf { c.place() != null },
             Item(tr("Open the ONU"), R.drawable.ic_onu) { app.push(OnuScreen(app, net!!.optString("oltId"), net.optString("onuIndex"), c.optString("name"))) }.takeIf { net?.str("onuIndex") != null },
@@ -280,7 +282,7 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
             add(history.value?.let { signalChart(it) } ?: history.placeholder())
         }
 
-        heading(tr("Connection"))
+        heading(tr("Connection"), if (d.optBoolean("canEdit")) ui.chip(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), true) { assignOdp(app, c) } else null)
         val way = c.optJSONObject("way")
         val net = c.optJSONObject("network")
         add(values(tr("Area") to c.str("area"), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), "ODC" to way?.str("odc"), "OTB" to way?.str("otb"), "OLT" to net?.str("oltName"), "PON" to net?.str("pon"),
@@ -305,8 +307,8 @@ fun rangeLabel(r: String) = when (r) { "1h" -> tr("1 hour"); "6h" -> tr("6 hours
 /** The received signal over time, as /history answers it. */
 fun Screen.signalChart(h: JSONObject): View = app.ui.surface(app.ui.chart(listOf(Line(tr("RX power"), app.ui.colors.primary)), h.optJSONObject("rx")?.optJSONArray("points").map { Point(timeOf(it.opt("t")), it.num("avg")) }, false) { Format.number(it, "dBm") }, 14)
 
-/** Add (`id` null) or change a client. `at`: a place chosen before. */
-fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
+/** Add (`id` null) or change a client. `at`: a place chosen before; `odp`: the ODP of a new client. */
+fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null, odp: JSONObject? = null) {
     val s = app.session ?: return
     val bills = Roles.canManagePlans(s.role)
     app.background({
@@ -322,7 +324,7 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
         // ODPs of this OLT and those without an OLT yet, then those of the other OLTs.
         fun oltsOf(o: JSONObject) = o.optJSONArray("oltIds").strings()
         fun mine(o: JSONObject, olt: String) = oltsOf(o).let { it.isEmpty() || olt in it }
-        fun odpsOn(olt: String) = listOf(none) + odps.sortedBy { !mine(it, olt) }.filter { it.str("splitterPorts") == null || it.optInt("usedPorts") < it.optInt("splitterPorts") || it.optString("id") == oldOdp }
+        fun odpsOn(olt: String) = listOf(none, Option("map", tr("Choose on the map…"))) + odps.sortedBy { !mine(it, olt) }.filter { it.str("splitterPorts") == null || it.optInt("usedPorts") < it.optInt("splitterPorts") || it.optString("id") == oldOdp }
             .map { Option(it.optString("id"), it.optString("name"), listOfNotNull(it.str("area"), ports(it), if (mine(it, olt)) null else networks.find { x -> x.optString("id") in oltsOf(it) }?.str("name")).joinToString(" · ")) }
         fun portsOf(odp: String): List<Option> {
             val o = odps.find { it.optString("id") == odp } ?: return listOf(none)
@@ -331,7 +333,9 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
         }
         fun devicesOn(olt: String) = listOfNotNull(none, old.str("onuIndex")?.let { Option(it, old.str("onuSerialSnapshot") ?: it, tr("The device of this client")) }) +
             devices.filter { it.optString("oltId") == olt }.map { Option(it.optString("index"), it.str("name") ?: it.str("serial") ?: it.optString("index"), it.str("serial") ?: "") }
-        val olt = v("oltId", networks[0].optString("id"))
+        val olt = odp?.optJSONArray("oltIds").strings().firstOrNull { x -> networks.any { it.optString("id") == x } } ?: v("oltId", networks[0].optString("id"))
+        val firstOdp = odp?.optString("id") ?: v("odpId")
+        var chosenOdp = firstOdp
         val plans = billing.optJSONArray("plans").map { it }.filter { it.optBoolean("active") || it.str("id") == old.str("servicePlanId") }
         fun choice(key: String, label: String, first: String, values: List<String>) = Field(key, label, Kind.SELECT, v(key, first), values.map { Option(it, optionLabel(it)) })
         val billFields = if (!bills) emptyList() else listOf(
@@ -343,12 +347,17 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null) {
             Field("place", tr("Place on the map"), Kind.PLACE, placeText(at ?: old.place()))) + billFields + listOf(
             choice("serviceStatus", tr("Service"), "not_started", SERVICE), choice("installationStatus", tr("Installation"), "survey", INSTALLATION), Field("installedOn", tr("Installed on"), Kind.DATE, v("installedOn")),
             Field("oltId", tr("Network (OLT)"), Kind.SELECT, olt, networks.map { Option(it.optString("id"), it.optString("name")) }, visible = { id == null && networks.size > 1 }),
-            Field("odpId", "ODP", Kind.SELECT, v("odpId"), odpsOn(olt)), Field("odpPort", tr("ODP port"), Kind.SELECT, v("odpPort"), portsOf(v("odpId")), visible = { !it["odpId"].isNullOrEmpty() }),
+            Field("odpId", "ODP", Kind.SELECT, firstOdp, odpsOn(olt)), Field("odpPort", tr("ODP port"), Kind.SELECT, v("odpPort"), portsOf(firstOdp), visible = { !it["odpId"].isNullOrEmpty() }),
             Field("onuIndex", tr("Device"), Kind.SELECT, v("onuIndex"), devicesOn(olt)), Field("technicianNotes", tr("Notes for the technician"), Kind.LINES, v("technicianNotes"), max = 4000))
         app.push(FormScreen(app, if (id == null) tr("Add client") else tr("Edit %s", v("name")), fields, onChange = { key ->
             val now = form.values()
-            if (key == "oltId") { form.set("odpId", ""); form.set("odpPort", ""); form.set("onuIndex", ""); form.options("odpId", odpsOn(now["oltId"]!!)); form.options("onuIndex", devicesOn(now["oltId"]!!)) }
-            if (key == "odpId") { form.set("odpPort", ""); form.options("odpPort", portsOf(now["odpId"]!!)) }
+            fun takeOdp(value: String, port: String) { chosenOdp = value; form.set("odpId", value); form.options("odpPort", portsOf(value)); form.set("odpPort", port) }
+            if (key == "oltId") { if (odps.find { it.optString("id") == chosenOdp }?.let { mine(it, now["oltId"]!!) } != true) takeOdp("", ""); form.set("onuIndex", ""); form.options("odpId", odpsOn(now["oltId"]!!)); form.options("onuIndex", devicesOn(now["oltId"]!!)) }
+            if (key == "odpId" && now["odpId"] == "map") {
+                form.set("odpId", chosenOdp)
+                val at2 = placeOf(now["place"]!!)
+                app.push(PickOdpScreen(app, json("name" to now["name"], "latitude" to at2?.first, "longitude" to at2?.second, "odpId" to chosenOdp.toLongOrNull(), "odpPort" to now["odpPort"]?.toIntOrNull()), tr("Use this ODP")) { o, p -> app.back(); takeOdp("$o", p?.toString() ?: "") })
+            } else if (key == "odpId") takeOdp(now["odpId"]!!, "")
         }) { f ->
             val body = JSONObject()
             fun put(key: String, value: String, number: Boolean = false) { if (value != v(key)) body.put(key, if (value.isEmpty()) JSONObject.NULL else if (number) value.toLongOrNull() ?: value else value) }

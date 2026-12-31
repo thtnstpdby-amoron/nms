@@ -8,6 +8,7 @@ import { canSeeJobs, canAssignJobs, canRequestJobs } from '../utils/roles.js';
 import {
     odpLabel, deviceBadge, serviceBadge, deviceSince, rxText, dueHtml, fmtDay, phoneHtml, directionsHref, openClientForm, changeClients
 } from '../components/clients.js';
+import { assignClientOdp, saveOdp } from '../components/odpPicker.js';
 import { mountOpticalHistory } from '../components/onuHistoryPanels.js';
 import { openJobForm, jobRowHtml } from '../components/jobForm.js';
 import { money, planSpeed } from '../components/servicePlans.js';
@@ -76,7 +77,7 @@ export function renderClientPage({ appView }) {
                     ['ODC', text(c.way?.odc)], ['OTB', text(c.way?.otb)],
                     c.network && ['OLT', c.network.oltName && `<a href="#/olt-details?id=${encodeURIComponent(c.network.oltId)}">${esc(c.network.oltName)}</a>${c.network.pon ? ` · PON ${esc(c.network.pon)}` : ''}`],
                     ['PPPoE account', text(c.pppoeUsername)], c.router && ['Router', esc(c.router)]
-                ]))}
+                ]), data.canEdit ? `<button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('mapPin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>${c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}` : '')}
             </div>
             <section class="card" id="client-signal" ${d.state === 'none' ? 'hidden' : ''}></section>
             ${jobs ? `<section class="card"><div class="card-header"><div class="card-header-title">${icon('list')}<h3>Jobs</h3></div></div>${jobs.length ? jobs.map(j => jobRowHtml(j)).join('') : emptyState({ iconName: 'checkCircle', title: 'No jobs for this client' })}</section>` : ''}`;
@@ -95,6 +96,11 @@ export function renderClientPage({ appView }) {
         if (!act || !data) return;
         const c = data.customer;
         if (act === 'edit') { if (await openClientForm(id, { canBill: data.canBill })) load(); }
+        else if (act === 'odp') { if (await assignClientOdp(c)) load(); }
+        else if (act === 'no-odp') {
+            if (!await confirmDialog({ title: `Take ${esc(c.name)} off ${esc(odpLabel(c.odp))}?`, message: 'The port becomes free. The device keeps working; only the record changes.', confirmLabel: 'Take off', tone: 'warning' })) return;
+            try { await saveOdp([c.id], null); load(); } catch (err) { toast({ title: 'Not changed', message: err.message, tone: 'danger' }); }
+        }
         else if (act === 'job') { if (await openJobForm({ customerId: id })) load(); }
         else if (['paid', 'plan', 'due'].includes(act)) { if (await changeClients([c], act)) load(); }
         else if (act === 'delete') {

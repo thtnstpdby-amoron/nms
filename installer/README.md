@@ -44,6 +44,25 @@ A public repo needs no token. If the repo is private, the bootstrap script and
 read-only on Contents, with an expiry -- one per customer, so revoking one
 doesn't affect anyone else's install.
 
+## Update from the web page or the app
+
+The NMS service runs without root rights and cannot replace itself. With
+`nms web-update on` two systemd units are added:
+
+- The web page writes the wanted version to `/opt/nms/.update-request`.
+- `nms-update.path` sees the file and starts `nms-update.service`, which runs
+  `nms web-update run` as root.
+
+The root part trusts only the version number in that file. It must be an
+official release, newer than the one in use, from the repository in
+`/var/lib/nms-update/repo` (only root can write there). It makes a backup,
+installs, and checks that the new version answers. If not, it goes back to the
+old version by itself. The result is in `/var/lib/nms-update/status.json` and
+`update.log`.
+
+If the repository changes, run `nms web-update on` again. Private repositories
+can only be updated in a terminal, because no token is stored.
+
 ## client/ vs dist/ -- why client/ never gets shipped
 
 The app only ever serves `dist/` in production (see `src/server/server.js`)

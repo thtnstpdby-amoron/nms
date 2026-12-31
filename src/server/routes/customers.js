@@ -6,6 +6,7 @@
 //   GET  /api/customers/:id/history    signal history of the device (?range=)
 //   POST /api/customers/from-devices   a client for every device that has none
 //   POST /api/customers/bulk           { ids, action: plan|due|status|paid, value }
+//   POST /api/customers/odp            { ids, odpId, odpPort? }: on an ODP; odpId null: off it
 //
 // One client is created, changed and deleted under /api/ftth (ftthAssets.js).
 'use strict';
@@ -17,6 +18,7 @@ const plans = require('../../services/servicePlanService.js');
 const onuHistory = require('../../services/onuHistoryService.js');
 const { SERVICE_STATUSES } = require('../../services/ftthValidation.js');
 const { logActivity } = require('../../services/activityLogger.js');
+const { sendDbError } = require('../dbConflicts.js');
 
 const MAX_BULK = 5000;
 const isId = (v) => Number.isInteger(v) && v > 0 && v <= 2147483647;
@@ -81,6 +83,22 @@ function createCustomersRouter({ customers }) {
             });
             res.json({ ok: true, updated });
         } catch (err) { failed(res, err, 'Failed to save the change.'); }
+    });
+
+    router.post('/odp', editor, async (req, res) => {
+        const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids)] : [];
+        const { odpId, odpPort = null } = req.body ?? {};
+        if (!ids.length || !ids.every(isId)) return res.status(400).json({ error: 'Choose at least one client.' });
+        if (ids.length > MAX_BULK) return res.status(400).json({ error: `At most ${MAX_BULK} clients at a time.` });
+        if (odpId !== null && !isId(odpId)) return res.status(400).json({ error: 'Choose an ODP.' });
+        if (odpPort !== null && (!isId(odpPort) || odpPort > 1024 || odpId === null || ids.length > 1)) return res.status(400).json({ error: 'A port number is for one client on an ODP.' });
+        try {
+            const { updated } = await customers.assignOdp(req.session, ids, odpId, odpPort);
+            res.json({ ok: true, updated });
+        } catch (err) {
+            if (!err.code || !err.status) { if (await sendDbError(res, err, { op: 'clients', odpId })) return; }
+            failed(res, err, 'Failed to save the change.');
+        }
     });
 
     router.param('id', (req, res, next, raw) => isId(Number(raw)) ? next() : res.status(404).json({ error: 'Client not found.' }));

@@ -116,3 +116,10 @@ If something isn't covered here, the most useful first step is almost always
 `nms logs -f` (or `nms logs api -f`) while reproducing the problem — the
 backend logs the specific OLT/CLI/SNMP error rather than a generic failure
 message in nearly every code path touched or added this round.
+
+## The update from the web page does not run
+
+- "Updating from here is not turned on": run `nms web-update on` on the server, as root.
+- "The update service of the server did not react": run `systemctl status nms-update.path`, then `nms web-update on` again.
+- "GitHub does not answer": the server needs internet access to `api.github.com`.
+- "The old version runs again": the new version did not start. The page shows the last lines; all of it is in `/var/lib/nms-update/update.log`.

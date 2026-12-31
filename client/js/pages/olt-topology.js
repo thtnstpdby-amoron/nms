@@ -3,7 +3,10 @@ import { icon, pageHeader, confirmDialog, toast, esc } from '../utils/ui.js';
 import { oltTabsHtml, oltContextLine } from '../core/shell.js';
 import { openFormWindow, createWindow } from '../components/windows.js';
 import { createLocationPicker } from '../components/locationPicker.js';
-import { canEditTopology } from '../utils/roles.js';
+import { openAssignClients } from '../components/assignClients.js';
+import { saveOdp } from '../components/odpPicker.js';
+import { clientHref, deviceBadge, loadClients } from '../components/clients.js';
+import { canEditTopology, canSeeCustomers } from '../utils/roles.js';
 import { formatMac } from '../utils/formatters.js';
 import { isConflict, showConflictNotice } from '../components/conflictNotice.js';
 
@@ -46,19 +49,22 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     }
 
     const canEdit = canEditTopology(store.currentUser);
+    const seesClients = canSeeCustomers(store.currentUser);      // others get the devices only
+    const what = seesClients ? 'clients' : 'ONUs';
 
     appView.innerHTML = `
         <div class="page topo-page">
             ${pageHeader({
                 title: 'Topology',
                 titleExtra: '<span id="topo-olt-name" class="text-muted text-lg"></span>',
-                subtitle: 'Areas → ODPs → ONUs. An ODP belongs to this OLT as soon as a client or ONU of this OLT is on it.',
+                subtitle: `Areas → ODPs → ${what}. An ODP belongs to this OLT as soon as a client or ONU of this OLT is on it.`,
                 backId: 'btn-back-olt',
                 backLabel: 'Back to OLT',
                 meta: oltContextLine(oltId)
             })}
             ${oltTabsHtml(oltId, 'topology')}
 
+            <div class="mb-sm"><a id="topo-map" class="btn btn-sm" href="#/olt/${encodeURIComponent(oltId)}/map">${icon('mapPin', { size: 14 })}Open on the map</a></div>
             <label class="text-small" style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="topo-free"> Also show areas and ODPs that belong to no OLT yet</label>
 
             <div id="topo-error" class="form-error" role="alert"></div>
@@ -97,21 +103,21 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
 
                 <div class="wrapper flex-col w-fill">
                     <div class="head-container flex-row justify-content w-fill mb-sm" style="align-items:center;">
-                        <h4 class="text-base text-mono">ONUs on ODP <span id="onus-odp-label" class="text-muted text-small"></span></h4>
+                        <h4 class="text-base text-mono">${seesClients ? 'Clients' : 'ONUs'} <span id="onus-odp-label" class="text-muted text-small"></span></h4>
                         ${canEdit ? `
                         <div class="flex-row" style="gap:6px;">
-                            <button id="btn-remove-from-odp" type="button" class="btn btn-danger-outline btn-sm" disabled>Remove from ODP</button>
-                            <button id="btn-add-onus" type="button" class="btn btn-primary btn-sm" disabled>${icon('plus', { size: 14 })}Add ONUs</button>
+                            <button id="btn-remove-from-odp" type="button" class="btn btn-danger-outline btn-sm" disabled>Remove</button>
+                            <button id="btn-add-clients" type="button" class="btn btn-primary btn-sm" disabled>${icon('plus', { size: 14 })}Add client</button>
                         </div>` : ''}
                     </div>
                     <div class="table-container w-fill">
                         <table class="data-table">
                             <thead>
                                 <tr>
-                                    <th>Name</th><th>Serial</th>
+                                    <th>Name</th><th>${seesClients ? 'Device' : 'Serial'}</th>
                                 </tr>
                             </thead>
-                            <tbody id="odp-onus-table-body"><tr><td colspan="2" class="text-muted">Select an ODP to see its assigned ONUs.</td></tr></tbody>
+                            <tbody id="odp-onus-table-body"><tr><td colspan="2" class="text-muted">Select an ODP to see its ${what}.</td></tr></tbody>
                         </table>
                     </div>
                 </div>
@@ -203,11 +209,12 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     function resetOnusPane() {
         selectedOdpId = null;
         document.getElementById('onus-odp-label').textContent = '';
+        document.getElementById('topo-map').href = `#/olt/${encodeURIComponent(oltId)}/map`;
         document.getElementById('odp-onus-table-body').innerHTML =
-            `<tr><td colspan="2" class="text-muted">Select an ODP to see its assigned ONUs.</td></tr>`;
+            `<tr><td colspan="2" class="text-muted">Select an ODP to see its ${what}.</td></tr>`;
         clearOnuSelection();
         if (canEdit) {
-            document.getElementById('btn-add-onus').disabled = true;
+            document.getElementById('btn-add-clients').disabled = true;
             document.getElementById('btn-remove-from-odp').disabled = true;
         }
     }
@@ -412,9 +419,10 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
 
         selectedOdpId = odp.id;
         document.getElementById('onus-odp-label').textContent = `— ${odp.name}`;
+        document.getElementById('topo-map').href = `#/olt/${encodeURIComponent(oltId)}/map?odp=${odp.id}`;
         clearOnuSelection();
         if (canEdit) {
-            document.getElementById('btn-add-onus').disabled = false;
+            document.getElementById('btn-add-clients').disabled = false;
             document.getElementById('btn-remove-from-odp').disabled = true;
         }
         renderOdpRows();
@@ -464,166 +472,44 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
         renderOnuSelectionUI();
     }
 
+    // Rows: the clients of the ODP ("client:<id>"), then the devices that use
+    // a port and have no client ("onu:<index>").
     async function loadOdpOnus() {
+        const odpId = selectedOdpId;
         try {
             showError();
-            const { onus } = await request(`/api/topology/odps/${selectedOdpId}/onus?oltId=${encodeURIComponent(oltId)}`);
+            const [{ onus }, clients] = await Promise.all([
+                request(`/api/topology/odps/${odpId}/onus?oltId=${encodeURIComponent(oltId)}`),
+                seesClients ? loadClients().then(r => r.customers) : []
+            ]);
+            if (odpId !== selectedOdpId) return;            // another ODP was chosen meanwhile
 
-            const liveOnus = store.oltDetails[oltId]?.onus || [];
-            const liveByIndex = new Map(liveOnus.map(o => [String(o.index), o]));
-
-            odpOnusOrder = onus.map(onu => String(onu.onu_index));
-
-            odpOnusBody.innerHTML = onus.length ? onus.map(onu => {
-                const live = liveByIndex.get(String(onu.onu_index));
-                return `
-                    <tr data-onu-index="${escapeHtml(onu.onu_index)}"${canEdit ? ' class="data-row" style="cursor:pointer;"' : ''}>
-                        <td>${live ? escapeHtml(live.name) : '<span class="text-muted">-</span>'}</td>
-                        <td>${live ? escapeHtml(live.displaySerial ?? formatMac(live.mac) ?? '-') : '<span class="text-muted">-</span>'}</td>
-                    </tr>
-                `;
-            }).join('') : `<tr><td colspan="2"><div class="empty-banner">No ONUs assigned to this ODP yet.</div></td></tr>`;
-
+            const liveByIndex = new Map((store.oltDetails[oltId]?.onus || []).map(o => [String(o.index), o]));
+            const bound = new Set(clients.filter(c => c.network?.onuIndex && c.network.oltId === oltId).map(c => String(c.network.onuIndex)));
+            const here = clients.filter(c => c.odpId === odpId).sort((a, b) => (a.odpPort ?? 999) - (b.odpPort ?? 999) || a.name.localeCompare(b.name));
+            const rows = [
+                ...here.map(c => ({ key: `client:${c.id}`, html: `<td><a href="${clientHref(c.id)}">${esc(c.name)}</a><div class="text-small text-muted">${esc([c.code, c.odpPort && `port ${c.odpPort}`].filter(Boolean).join(' · '))}</div></td><td>${deviceBadge(c.device)}</td>` })),
+                ...onus.filter(o => !bound.has(String(o.onu_index))).map(o => {
+                    const live = liveByIndex.get(String(o.onu_index));
+                    const serial = live ? live.displaySerial ?? formatMac(live.mac) ?? '-' : '-';
+                    return { key: `onu:${o.onu_index}`, html: `<td>${live ? escapeHtml(live.name) : '<span class="text-muted">-</span>'}${seesClients ? '<div class="text-small text-muted">Device without a client</div>' : ''}</td><td>${escapeHtml(serial)}</td>` };
+                })
+            ];
+            odpOnusOrder = rows.map(x => x.key);
+            odpOnusBody.innerHTML = rows.map(x => `<tr data-onu-index="${escapeHtml(x.key)}"${canEdit ? ' class="data-row" style="cursor:pointer;"' : ''}>${x.html}</tr>`).join('')
+                || `<tr><td colspan="2"><div class="empty-banner">No ${what} on this ODP yet.</div></td></tr>`;
             clearOnuSelection();
         } catch (err) {
             showError(err.message);
         }
     }
 
-    function openAddOnusWindow() {
-        const liveOnus = store.oltDetails[oltId]?.onus || [];
-        const eligible = liveOnus.filter(o => String(o.odpId) !== String(selectedOdpId));
-        const order = eligible.map(o => o.index);
-
-        // Free ports as the server counted them (customers and ONUs). Shown as
-        // guidance only: the server decides, an ONU already bound to a
-        // customer of this ODP takes no extra port.
-        const selectedOdp = odps.find(o => String(o.id) === String(selectedOdpId));
-        const capacity = selectedOdp?.splitter_ports ?? null;
-        const currentCount = selectedOdp?.used_ports ?? selectedOdp?.assigned_count ?? 0;
-        const freeSlots = capacity == null || selectedOdp?.free_ports == null ? Infinity : selectedOdp.free_ports;
-
-        const picked = new Set();
-        let anchor = null;
-
-        const { body, close } = createWindow({
-            title: 'Add ONUs to ODP',
-            extraClass: 'win-form',
-            width: 720,
-            resizable: true,
-            minWidth: 480,
-            minHeight: 480,
-            height: 620,
-        });
-
-        body.innerHTML = `
-            <div class="win-form-scroll" style="max-height: 70vh; overflow-y: auto; overflow-x: hidden;">
-                ${freeSlots !== Infinity ? `
-                    <div class="text-small text-muted mb-sm">This ODP's splitter has ${capacity} ports -- ${currentCount} in use (customers and ONUs), ${freeSlots} free.</div>
-                ` : ''}
-                ${eligible.length ? `
-                    <div class="table-container w-fill">
-                        <table class="data-table w-fill">
-                            <thead><tr><th>Name</th><th>Serial</th></tr></thead>
-                            <tbody id="add-onus-list"></tbody>
-                        </table>
-                    </div>
-                ` : `<div class="text-small text-muted" style="padding: 12px 0;">No eligible ONUs to add.</div>`}
-            </div>
-            <div class="flex-row justify-end mt-sm" style="gap: 12px; width: 100%; padding-top: 12px; border-top: 1px solid var(--border-color); flex-shrink: 0; align-items:center;">
-                <span id="add-onus-count" class="text-small text-muted" style="margin-right:auto;"></span>
-                <button class="btn-cancel btn btn-muted">Cancel</button>
-                <button class="btn-save btn btn-primary">Assign</button>
-            </div>
-        `;
-
-        const listBody = body.querySelector('#add-onus-list');
-        const countEl = body.querySelector('#add-onus-count');
-        const saveBtn = body.querySelector('.btn-save');
-
-        function renderPickerRows() {
-            if (!listBody) return;
-            listBody.innerHTML = eligible.map(o => `
-                <tr data-onu-index="${escapeHtml(o.index)}" class="data-row${picked.has(o.index) ? ' is-selected' : ''}" style="cursor:pointer;">
-                    <td>${escapeHtml(o.name || o.index)}</td>
-                    <td class="text-muted">${escapeHtml(o.displaySerial ?? formatMac(o.mac) ?? '-')}</td>
-                </tr>
-            `).join('');
-        }
-
-        function updateSelectionUI() {
-            listBody?.querySelectorAll('tr[data-onu-index]').forEach(tr => {
-                tr.classList.toggle('is-selected', picked.has(tr.getAttribute('data-onu-index')));
-            });
-
-            const overLimit = freeSlots !== Infinity && picked.size > freeSlots;
-
-            if (picked.size > 0) {
-                countEl.textContent = overLimit
-                    ? `${picked.size} selected -- only ${freeSlots} port(s) free; the server will refuse if they don't fit`
-                    : `${picked.size} selected`;
-            } else {
-                countEl.textContent = freeSlots !== Infinity ? `${freeSlots} port(s) free` : '';
-            }
-            countEl.style.color = overLimit ? 'var(--status-warn)' : '';
-
-            saveBtn.disabled = picked.size === 0;
-        }
-
-        renderPickerRows();
-        updateSelectionUI();
-
-        listBody?.addEventListener('click', (e) => {
-            const row = e.target.closest('tr[data-onu-index]');
-            if (!row) return;
-            const idx = row.getAttribute('data-onu-index');
-
-            if (e.shiftKey && anchor != null) {
-                const from = order.indexOf(anchor);
-                const to = order.indexOf(idx);
-                if (from !== -1 && to !== -1) {
-                    const [lo, hi] = from < to ? [from, to] : [to, from];
-                    picked.clear();
-                    order.slice(lo, hi + 1).forEach(i => picked.add(i));
-                }
-            } else if (e.ctrlKey || e.metaKey) {
-                if (picked.has(idx)) picked.delete(idx); else picked.add(idx);
-                anchor = idx;
-            } else {
-                picked.clear();
-                picked.add(idx);
-                anchor = idx;
-            }
-
-            updateSelectionUI();
-        });
-
-        body.querySelector('.btn-cancel').onclick = () => close();
-
-        body.querySelector('.btn-save').onclick = async () => {
-            const targets = Array.from(picked);
-            if (targets.length === 0) { showError('Pick at least one ONU.'); return; }
-            const assign = async () => {
-                await request(`/api/topology/olts/${oltId}/onus/bulk-assign`, {
-                    method: 'POST',
-                    body: JSON.stringify({ onuIndexes: targets, odpId: selectedOdpId }),
-                });
-                close();
-                await loadOdpOnus();
-                await loadOdps();
-            };
-            try {
-                await assign();
-            } catch (err) {
-                reportError(err, () => assign().catch(e => reportError(e)));
-            }
-        };
-    }
+    const reloadOdp = () => Promise.all([loadOdpOnus(), loadOdps()]);
 
     if (canEdit) {
-        document.getElementById('btn-add-onus').addEventListener('click', () => {
-            if (!selectedOdpId) return;
-            openAddOnusWindow();
+        document.getElementById('btn-add-clients').addEventListener('click', async () => {
+            const odp = odps.find(o => String(o.id) === String(selectedOdpId));
+            if (odp && await openAssignClients({ id: odp.id, name: odp.name, splitterPorts: odp.splitter_ports, used: odp.used_ports ?? odp.assigned_count ?? 0 })) reloadOdp();
         });
 
         odpOnusBody.addEventListener('click', (e) => {
@@ -635,14 +521,13 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
         document.getElementById('btn-remove-from-odp').addEventListener('click', async () => {
             const targets = Array.from(selectedOnus);
             if (targets.length === 0) return;
-            if (!await confirmDialog({ title: `Remove ${targets.length} ONU${targets.length === 1 ? '' : 's'} from this ODP?`, message: 'They fall back to Unassigned. Nothing changes on the OLT.', confirmLabel: 'Remove', tone: 'warning' })) return;
+            if (!await confirmDialog({ title: `Take ${targets.length} off this ODP?`, message: 'The ports become free. Clients stay, without an ODP. Nothing changes on the OLT.', confirmLabel: 'Remove', tone: 'warning' })) return;
+            const of = (kind) => targets.filter(k => k.startsWith(`${kind}:`)).map(k => k.slice(kind.length + 1));
+            const clientIds = of('client').map(Number), onuIndexes = of('onu');
             try {
-                await request(`/api/topology/olts/${oltId}/onus/bulk-assign`, {
-                    method: 'POST',
-                    body: JSON.stringify({ onuIndexes: targets, odpId: null }),
-                });
-                await loadOdpOnus();
-                await loadOdps();
+                if (clientIds.length) await saveOdp(clientIds, null);
+                if (onuIndexes.length) await request(`/api/topology/olts/${oltId}/onus/bulk-assign`, { method: 'POST', body: JSON.stringify({ onuIndexes, odpId: null }) });
+                await reloadOdp();
             } catch (err) {
                 reportError(err);
             }

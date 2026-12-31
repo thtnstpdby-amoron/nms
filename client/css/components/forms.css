@@ -113,6 +113,36 @@ input[type="checkbox"], input[type="radio"] {
     .toolbar select.input-field { flex: 1 1 140px; }
 }
 
+/* Filter buttons of the map and of windows with a list */
+.ftth-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-2) var(--space-1); }
+.ftth-filter {
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    border-radius: var(--radius-full);
+    padding: 3px 10px;
+    font: inherit;
+    font-size: var(--text-xs);
+    cursor: pointer;
+}
+.ftth-filter.is-active { background: var(--color-primary-soft); border-color: var(--color-primary-border); color: var(--color-primary); }
+
+/* Choose an ODP on the map (components/odpPicker.js) */
+.odp-picker { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--space-3); }
+.odp-picker-map, .odp-picker-side { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.odp-picker-side > .input-field { flex: none; }
+.odp-picker .lp-map { height: 380px; }
+.odp-picker .pick-list { max-height: 380px; margin-top: 0; }
+.odp-picker-choice { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; margin-top: var(--space-3); }
+.odp-pin { width: 30px; height: 30px; border-radius: 9px; background: var(--color-success); border: 2px solid #fff; color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 5px rgb(0 0 0 / 45%); box-sizing: border-box; }
+.odp-pin.is-full { background: var(--color-danger); }
+.odp-pin.is-chosen { background: var(--color-primary); outline: 3px solid var(--color-primary); outline-offset: 1px; }
+@media (max-width: 760px) {
+    .odp-picker { grid-template-columns: minmax(0, 1fr); }
+    .odp-picker .lp-map { height: 300px; }
+    .odp-picker .pick-list { max-height: 170px; }
+}
+
 /* Location picker (components/locationPicker.js) */
 .location-picker { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .lp-row { display: flex; gap: var(--space-2); flex-wrap: wrap; }

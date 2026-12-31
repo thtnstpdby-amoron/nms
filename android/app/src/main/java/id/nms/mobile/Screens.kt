@@ -310,6 +310,7 @@ class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {
                 Row(tr("Users"), icon = R.drawable.ic_users) { app.push(UsersScreen(app)) },
                 Row(tr("Areas"), icon = R.drawable.ic_map_pin) { app.push(AreasScreen(app)) },
                 Row(tr("Backup & Restore"), icon = R.drawable.ic_database) { app.push(BackupScreen(app)) },
+                Row(tr("Server update"), tr("Install a new version on the server"), icon = R.drawable.ic_download) { app.push(ServerScreen(app)) },
                 Row(tr("Activity log"), icon = R.drawable.ic_history) { app.push(ActivityLogScreen(app)) })))
         }
         heading(tr("App"))

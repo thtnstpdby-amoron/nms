@@ -135,7 +135,7 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
     async function options(session) {
         const olts = oltsOf(session);
         const { rows } = await pool.query(
-            `SELECT o.id, o.name, a.name AS area, ftth_odp_olts(o.id) AS olts, o.splitter_ports, ftth_odp_used(o.id) AS used, u.taken
+            `SELECT o.id, o.name, a.name AS area, o.latitude, o.longitude, ftth_odp_olts(o.id) AS olts, o.splitter_ports, ftth_odp_used(o.id) AS used, u.taken
                FROM odps o JOIN olt_areas a ON a.id = o.area_id
                LEFT JOIN LATERAL (SELECT array_agg(c.odp_port) AS taken FROM ftth_customers c WHERE c.odp_id = o.id AND c.odp_port IS NOT NULL) u ON true
               ORDER BY a.name, o.name`);
@@ -143,7 +143,7 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
         return {
             networks: olts.map(o => ({ id: o.id, name: o.name })),
             // oltIds empty: no client yet, so the ODP can be used by any OLT
-            odps: rows.filter(o => inScopeOfAny(session, o.olts, oltStore.findOlt)).map(o => ({ id: o.id, oltIds: o.olts.filter(id => mine.has(id)), oltId: o.olts.find(id => mine.has(id)) ?? null, name: o.name, area: o.area, splitterPorts: o.splitter_ports, usedPorts: Number(o.used), takenPorts: o.taken ?? [] })),
+            odps: rows.filter(o => inScopeOfAny(session, o.olts, oltStore.findOlt)).map(o => ({ id: o.id, oltIds: o.olts.filter(id => mine.has(id)), oltId: o.olts.find(id => mine.has(id)) ?? null, name: o.name, area: o.area, latitude: num(o.latitude), longitude: num(o.longitude), splitterPorts: o.splitter_ports, usedPorts: Number(o.used), takenPorts: o.taken ?? [] })),
             devices: await devicesWithoutClient(session)
         };
     }
@@ -167,7 +167,30 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
         return rows.length === ids.length ? rows.length : null;
     }
 
-    return { list, find, detail, devicesWithoutClient, createFromDevices, options, bulk };
+    /**
+     * Puts clients on an ODP (`odpId` null: takes them off), all or none. Their
+     * devices follow (a trigger of the database, which also counts the ports).
+     */
+    async function assignOdp(session, ids, odpId, odpPort = null) {
+        const sees = (olts) => inScopeOfAny(session, olts, oltStore.findOlt);
+        const { result, logged } = await assets.withOltWrite(null, { oltExists }, async (db, tx) => {
+            if (odpId !== null) await assets.checkVisible(db, 'odp', odpId, sees, 'odpId');
+            const { rows: before } = await db.query(
+                'SELECT id, name, odp_id FROM ftth_customers WHERE id = ANY($1::int[]) AND olt_id = ANY($2::text[]) ORDER BY id FOR UPDATE', [ids, oltsOf(session).map(o => o.id)]);
+            if (before.length !== ids.length) throw new assets.FtthRefusal(409, 'CLIENTS_GONE', 'Some of these clients no longer exist. Reload the list and try again. Nothing was changed.');
+            // A port number belongs to one ODP. Who stays on the ODP keeps it.
+            await db.query(
+                `UPDATE ftth_customers SET odp_id = $2::int, odp_port = COALESCE($3::int, CASE WHEN odp_id = $2::int THEN odp_port END), updated_at = now() WHERE id = ANY($1::int[])`, [ids, odpId, odpPort]);
+            await tx.audit({
+                session, action: odpId === null ? 'REMOVE_CLIENTS_ODP' : 'ASSIGN_CLIENTS_ODP', targetType: ids.length === 1 ? 'customer' : 'odp', targetId: ids.length === 1 ? ids[0] : odpId ?? `${ids.length} clients`,
+                detail: { odpId, odpPort, count: ids.length, clients: before.slice(0, 200).map(c => ({ id: c.id, name: c.name, previousOdpId: c.odp_id })) }
+            });
+            return before.length;
+        });
+        return { updated: result, logged };
+    }
+
+    return { list, find, detail, devicesWithoutClient, createFromDevices, options, bulk, assignOdp };
 }
 
 module.exports = { createCustomerService };

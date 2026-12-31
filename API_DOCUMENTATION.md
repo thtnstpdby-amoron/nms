@@ -47,13 +47,17 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/backup/:filename/restore` | Restore from a backup, after an automatic safety backup (SA(HAL)). |
 | DELETE | `/api/backup/:filename` | Delete a backup (SA(HAL)). |
 | POST | `/api/backup/upload` | Upload a backup archive to restore from (SA(HAL)). Raw `application/octet-stream` body, 512 MB limit. |
+| GET | `/api/server` | Version of the server, whether it can be updated from here, and the current or last update (SA(HAL)). |
+| GET | `/api/server/releases` | Newer releases (`?fresh=1` asks GitHub again) (SA(HAL)). |
+| POST | `/api/server/update` | `{tag}`: asks the root service of the machine to install this release (SA(HAL)). Answers 202; follow it with `GET /api/server`. |
 | GET/POST | `/api/billing/plans` | Service plans with price and number of clients; add one (admin, SA(HAL)). |
 | PATCH/DELETE | `/api/billing/plans/:id` | Change or delete a plan (admin, SA(HAL)). A plan in use cannot be deleted. |
 | GET | `/api/customers` | All clients of the caller's areas with plan, next payment (`dueOn`) and the state of their device. Technicians get no OLT, PON or router data. |
-| GET | `/api/customers/options` | Networks, ODPs with free ports and devices without a client, for the client form. |
+| GET | `/api/customers/options` | Networks, ODPs with free ports and their place and devices without a client, for the client form. |
 | GET | `/api/customers/:id`, `/api/customers/:id/history` | One client with device metrics; the signal over time (`?range=1h\|6h\|24h\|7d\|30d`). |
 | POST | `/api/customers/from-devices` | Make a client for every ONU that has none. |
 | POST | `/api/customers/bulk` | `{ids, action, value}`, action `plan`, `due`, `paid` or `status` (admin, SA(HAL)). |
+| POST | `/api/customers/odp` | `{ids, odpId, odpPort?}`: puts clients on an ODP, or takes them off (`odpId: null`). All or none. Their devices follow. A port can be given for one client only (admin, lead-technician, SA(HAL)). |
 | POST | `/api/ftth/olts/:oltId/customers` | Add a client. |
 | GET/PATCH/DELETE | `/api/ftth/customers/:id` | The stored data of a client, for the form. Technicians cannot change it. |
 | GET | `/api/ftth/map`, `/api/ftth/live` | The fibre network of all OLTs in the caller's areas, and the state of its devices. |

@@ -17,6 +17,7 @@
 import { store } from '../../core/store.js';
 import { hasOltAccess } from '../../utils/roles.js';
 import { icon, esc, toast, confirmDialog, fmtDateTime, onuStatusBadge } from '../../utils/ui.js';
+import { assignClientOdp, saveOdp } from '../odpPicker.js';
 import { showConflictNotice, isConflict } from '../conflictNotice.js';
 import {
     SEARCH_RADII, DEFAULT_RADIUS, OTB_TYPES, ASSET_STATUS, INSTALLATION_STATUS, SERVICE_STATUS,
@@ -300,6 +301,10 @@ export function createAssetPanel(ctx) {
                 ${c.technicianNotes ? `<dt>Technician notes</dt><dd class="ftth-pre">${esc(c.technicianNotes)}</dd>` : ''}
                 <dt>Updated</dt><dd>${esc(fmtDateTime(c.updatedAt))}</dd>
             </dl>
+            ${ctx.canEdit('customer') ? `<div class="ftth-detail-actions">
+                <button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('pin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>
+                ${c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}
+            </div>` : ''}
             ${editActions('customer')}
             <div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm" data-act="trace">${icon('topology', { size: 14 })}Trace</button>
@@ -495,13 +500,13 @@ export function createAssetPanel(ctx) {
         `, item ? 'Save ODC' : 'Add ODC'));
     }
 
-    // ODPs stay in Topology; this form uses the Topology API.
+    // The same ODPs as on the Topology page (Topology API).
     function openOdp(item = null) {
         token++;
         view = { kind: 'odp', mode: 'form', item };
         const { areas, assets } = ctx.data(null);
         const o = item || {};
-        show(formShell(item ? `Edit ${o.name}` : 'Add ODP', 'Stored in Topology', 'pin', `
+        show(formShell(item ? `Edit ${o.name}` : 'Add ODP', 'Splitter box', 'pin', `
             ${section('ODP', `
                 ${item ? '' : `${field('areaId', 'Area', control('areaId', { value: areas[0]?.id ?? 'new', options: [...areaOptions(areas).slice(1), ['new', 'New area…']] }), { required: true })}
                 ${field('newArea', 'Name of the new area', control('newArea', { max: 128 }))}`}
@@ -510,7 +515,6 @@ export function createAssetPanel(ctx) {
                 ${assets.installed ? field('odcId', 'ODC (optional)', control('odcId', { value: o.odcId ?? '', options: [['', 'Not linked'], ...assets.odcs.map(d => [d.id, `${d.code} — ${d.capacityPorts ? `${d.stats.outputsFree} of ${d.capacityPorts} outputs free` : 'outputs not recorded'}`, { disabled: d.capacityPorts && d.stats.outputsFree === 0 && String(d.id) !== String(o.odcId) }])] }), { span2: true }) : ''}
                 ${field('description', 'Description', control('description', { value: o.description, max: 1000 }), { span2: true })}`)}
             ${section('Location', locationFields(o, 'ODP'))}
-            <div class="ftth-hint">Assigning ONUs and deleting ODPs stay in Topology.</div>
         `, item ? 'Save ODP' : 'Add ODP'));
         toggleNewArea();
     }
@@ -520,11 +524,11 @@ export function createAssetPanel(ctx) {
         if (box) box.hidden = panel.querySelector('#f-areaId').value !== 'new';
     }
 
-    async function openCustomer(item = null, oltId = item?.oltId) {
+    async function openCustomer(item = null, oltId = item?.oltId, odpId = null) {
         const my = ++token;
         olt = oltId;
-        view = { kind: 'customer', mode: 'form', item, onus: null, ports: null, nearest: null, radius: DEFAULT_RADIUS, chosenId: item?.odpId ?? null };
-        const c = item || {};
+        view = { kind: 'customer', mode: 'form', item, onus: null, ports: null, nearest: null, radius: DEFAULT_RADIUS, chosenId: item?.odpId ?? odpId };
+        const c = item || { odpId };
         const { odps } = ctx.data(olt);
         // ODPs of this OLT and those without one first, then those of other OLTs.
         const byArea = new Map();
@@ -823,6 +827,17 @@ export function createAssetPanel(ctx) {
         toast({ title: 'Not deleted', message: r.body?.error || 'The record could not be deleted.', tone: 'danger' });
     }
 
+    async function changeOdp(choose) {
+        const c = view.item, my = token;
+        if (choose) { if (!await assignClientOdp(c)) return; }
+        else {
+            if (!await confirmDialog({ title: 'Take off the ODP?', message: `<strong>${esc(c.name)}</strong>`, impacts: ['Its port becomes free. The device keeps working.'], confirmLabel: 'Take off', tone: 'warning' })) return;
+            try { await saveOdp([c.id], null); } catch (err) { toast({ title: 'Not changed', message: err.message, tone: 'danger' }); return; }
+        }
+        await ctx.onSaved({ kind: 'customer', id: c.id });
+        if (my === token) ctx.selectAsset('customer', c.id);
+    }
+
     /* -------------------------------------------------------------- events */
     // The same element shows the page's own ODP/ONU details when no asset
     // view is open; those clicks are not ours.
@@ -847,6 +862,7 @@ export function createAssetPanel(ctx) {
             return;
         }
         if (act === 'delete') { remove(); return; }
+        if (act === 'odp' || act === 'no-odp') { changeOdp(act === 'odp'); return; }
         if (act === 'trace' && view?.kind === 'customer') { showTrace(view.id ?? view.item?.id); return; }
         if (act === 'trace-back' && view?.kind === 'customer') { showDetail('customer', view.id ?? view.item?.id); return; }
         const hop = t.closest('[data-hop]');

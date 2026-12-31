@@ -208,6 +208,76 @@ class ScreensTest {
         assertTrue(texts(app).toString(), "Choose on the map…" in texts(app))
     }
 
+    private val odps = org.json.JSONArray("""[{"id":1,"name":"ODP-1","area":"North","splitterPorts":8,"usedPorts":3,"takenPorts":[1,2,3],"latitude":-6.2,"longitude":106.8},
+        {"id":2,"name":"ODP-2","area":"North","splitterPorts":4,"usedPorts":4,"takenPorts":[1,2,3,4],"latitude":-6.21,"longitude":106.8},{"id":3,"name":"ODP-3","area":"South","splitterPorts":8,"usedPorts":0,"takenPorts":[],"latitude":-6.3,"longitude":106.8}]""").map { it }
+
+    @Test fun theOdpOfAClientIsChosenOnTheMap() {
+        val app = start(Roles.LEAD_TECHNICIAN)
+        var got: Pair<Long, Int?>? = null
+        app.push(PickOdpScreen(app, JSONObject("""{"id":7,"name":"Budi","latitude":-6.2009,"longitude":106.8}""")) { o, p -> got = o to p })
+        app.top!!.give("odps", odps)
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("ODP-1", "ODP-3", "5 free")) && t.any { it == "North · 100 m" } && "ODP-2" !in t)
+        val map = page0(app).filterIsInstance<MapView>().first()
+        assertEquals(4, map.markers.size)
+        assertEquals("starts at the client", -6.2009, map.centerLat, 1e-4)
+        map.onTap(map.markers.first { it.key == "ODP/2" })
+        assertNull("a full ODP cannot be chosen", map.selected)
+        map.onTap(map.markers.first { it.key == "ODP/1" })
+        assertEquals("ODP/1", map.selected)
+        tap(app, "Port (optional)")
+        assertEquals(listOf("None", "Port 4", "Port 5", "Port 6", "Port 7", "Port 8"), menu())
+        pick("Port 5")
+        tap(app, "Save")
+        assertEquals(1L to 5, got)
+
+        // The own place in a full ODP stays possible.
+        app.push(PickOdpScreen(app, JSONObject("""{"id":8,"name":"Siti","odpId":2,"odpPort":4}""")) { o, p -> got = o to p })
+        app.top!!.give("odps", odps)
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("ODP-2", "Port 4")))
+        tap(app, "Save")
+        assertEquals(2L to 4, got)
+    }
+
+    @Test fun clientsArePutOnAnOdp() {
+        val app = start(Roles.LEAD_TECHNICIAN)
+        app.push(AssignScreen(app, 1, "ODP-1", 1))
+        val list = clients(edit = true, bill = false)
+        list.getJSONArray("customers").getJSONObject(0).put("odpId", 1)
+        list.getJSONArray("customers").getJSONObject(1).put("odpId", 2)
+        app.top!!.give("data", list)
+        assertTrue(texts(app).toString(), texts(app).any { it.startsWith("2 devices have no client yet") })
+        tap(app, "All")
+        assertTrue(texts(app).toString(), "Siti" in texts(app) && "Budi" !in texts(app))
+        tap(app, "Siti")
+        assertTrue(texts(app).toString(), "Connect 1 clients" in texts(app))
+
+        app.push(AssetScreen(app, Asset.ODP, 1))
+        val loaded = Class.forName("id.nms.mobile.AssetScreen\$Loaded").declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
+        app.top!!.give("data", loaded.newInstance(network, network.find(Asset.ODP, 1), null, null))
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("Clients", "Change…", "Budi")) && "Assign ONUs" !in t)
+        tap(app, "Change…")
+        assertEquals(listOf("Existing clients", "New client", "Take a client off"), menu())
+    }
+
+    @Test fun theServerIsUpdatedFromTheApp() {
+        val app = start(Roles.SUPER_ADMIN)
+        app.push(ServerScreen(app))
+        fun server(more: String) = app.top!!.give("server", JSONObject("""{"version":"v2.3.3",$more}"""))
+        server(""""enabled":false,"busy":false,"run":null""")
+        app.top!!.give("releases", org.json.JSONArray("""[{"tag":"v2.4.0","publishedAt":"2026-12-31T00:00:00Z","notes":"\nMap"}]""").map { it })
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("v2.3.3", "v2.4.0")) && texts(app).any { "nms web-update on" in it } && "Update" !in texts(app))
+        server(""""enabled":true,"busy":false,"run":null""")
+        assertTrue("Update" in texts(app))
+        server(""""enabled":true,"busy":true,"run":{"state":"running","tag":"v2.4.0","step":"Downloading v2.4.0"}""")
+        assertTrue(texts(app).toString(), "Downloading…" in texts(app) && "v2.4.0" !in texts(app))
+        server(""""enabled":true,"busy":false,"log":"a line","run":{"state":"rolled_back","tag":"v2.4.0","message":"It did not start."}""")
+        assertTrue(texts(app).toString(), "The update failed. The old version runs again." in texts(app))
+        tap(app, "Last lines of the update")
+        assertTrue("a line" in texts(app))
+    }
+
     /** Puts an answer of the server into a page. */
     private fun Screen.give(name: String, value: Any) {
         val data = javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
@@ -286,7 +356,7 @@ class ScreensTest {
             assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Home 20", "20 / – Mbps", "RX power", "ZTEG7", "No light (LOS)")))
             assertEquals(admin, "Change…" in texts(app))
             tap(app, "Actions")
-            assertEquals(if (admin) listOf("Edit", "Delete") else listOf("Refresh"), menu())
+            assertEquals(if (admin) listOf("Edit", "Assign to ODP", "Delete") else listOf("Refresh"), menu())
         }
     }
 
@@ -415,7 +485,7 @@ class ScreensTest {
         assertFalse(screen.form.check())
         assertTrue("Fill this in." in texts(app))
         val pages = listOf(routerForm(app, null), passwordScreen(app), userlessBackup(app), JobsScreen(app, "1", null), DiscoveryScreen(app, "1"), RegisterScreen(app, "1", null), ConfigScreen(app, "1", "10.1", "x"),
-            ProfilesScreen(app, "1"), PonScreen(app, "1"), TopologyScreen(app, null), TopologyScreen(app, "1"), MapScreen(app, null), MapScreen(app, "1"), AssetsScreen(app, "1"), AssetScreen(app, Asset.ODP, 1), NearestScreen(app, listOf("1"), 0.0, 0.0), CsvScreen(app, "1", true), AssignScreen(app, "1", 1, "x"),
+            ProfilesScreen(app, "1"), PonScreen(app, "1"), TopologyScreen(app, null), TopologyScreen(app, "1"), MapScreen(app, null), MapScreen(app, "1"), AssetsScreen(app, "1"), AssetScreen(app, Asset.ODP, 1), NearestScreen(app, listOf("1"), 0.0, 0.0), CsvScreen(app, "1", true), AssignScreen(app, 1, "x", null), PickOdpScreen(app, JSONObject()) { _, _ -> }, ServerScreen(app), TextScreen(app, "x", "y"),
             PppoeScreen(app, "r"), IpScreen(app, "r"), ArpScreen(app, "r"), UsersScreen(app), AreasScreen(app), ActivityLogScreen(app), PingScreen(app, "olt", "1", "x", "10.0.0.1"), PingScreen(app, "router", "r", "x", null), LanScreen(app, "1", "10.1"),
             PlansScreen(app), ProblemsScreen(app, null), WorkJobsScreen(app), JobScreen(app, 1, "x"), ClientsScreen(app), ClientScreen(app, 7, "x"), AlertsScreen(app), PickPlaceScreen(app, null) { _, _ -> })
         jobForm(app)
