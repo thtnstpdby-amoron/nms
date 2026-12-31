@@ -1024,6 +1024,19 @@ CREATE TABLE IF NOT EXISTS job_files (
 );
 CREATE INDEX IF NOT EXISTS idx_job_files_job ON job_files (job_id);
 
+-- What was told to whom about a job. A phone without a connection asks for
+-- what it missed (GET /api/jobs/notices). Kept for 30 days.
+CREATE TABLE IF NOT EXISTS job_notices (
+    id BIGSERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    event TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_job_notices_user ON job_notices (user_id, id);
+
 -- Jobs from before: one technician, and an ONU instead of a client.
 INSERT INTO job_members (job_id, username, user_id, assigned_at)
 SELECT id, assigned_name, assigned_to, assigned_at FROM jobs WHERE assigned_name IS NOT NULL

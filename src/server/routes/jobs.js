@@ -4,6 +4,7 @@
 //
 //   GET   /api/jobs[?mine=1][&customer=id]   jobs this user may see
 //   GET   /api/jobs/assignees                who can be in a team          SA(HAL)
+//   GET   /api/jobs/notices[?after=id]       what this user was told; without `after` only the newest id
 //   GET   /api/jobs/:id                      with the client and the photos
 //   POST  /api/jobs                          create                        SA(HAL)
 //   POST  /api/jobs/requests                 ask for a job                 lead technician
@@ -114,6 +115,14 @@ function createJobsRouter({ customers }) {
             for (const j of await jobs.list(req.session)) if (jobs.OPEN.includes(j.status)) for (const m of j.members) busy.set(m.id, (busy.get(m.id) ?? 0) + 1);
             res.json({ users: users.map(u => ({ id: u.id, username: u.username, role: u.role, areas: u.areas, openJobs: busy.get(u.id) ?? 0 })) });
         } catch (err) { failed(res, err, 'Failed to load the technicians.'); }
+    });
+
+    router.get('/notices', async (req, res) => {
+        try {
+            const after = req.query.after === undefined ? null : Number(req.query.after);
+            if (after !== null && !(Number.isSafeInteger(after) && after >= 0)) return res.status(400).json({ error: 'Invalid notice id.' });
+            res.json(await jobs.noticesAfter(req.session.id, after));
+        } catch (err) { failed(res, err, 'Failed to load the notices.'); }
     });
 
     router.post('/', assigner, async (req, res) => {

@@ -30,7 +30,7 @@ export function renderPppoePage({ appView, routerId }) {
             ${routerTabsHtml(routerId, 'pppoe')}
 
             <section class="card">
-                <div class="toolbar"><div id="pppoe-filter-nav"></div></div>
+                <div class="toolbar"><div id="pppoe-filter-nav"></div><span class="toolbar-spacer"></span><input type="search" id="pppoe-search" class="input-field input-sm" placeholder="Search name or comment…" aria-label="Search accounts"></div>
 
                 <div class="table-container">
                     <table class="data-table">
@@ -201,7 +201,14 @@ export function renderPppoePage({ appView, routerId }) {
     let lastActiveState = '';
     let lastFilterKey = null;
 
-    function filterAccounts(list, activeList) {
+    // An alert about one account opens this page with its name (?find=).
+    const searchEl = document.getElementById('pppoe-search');
+    searchEl.value = new URLSearchParams(window.location.hash.split('?')[1]).get('find') ?? '';
+    searchEl.addEventListener('input', () => { lastFilterKey = null; updateView(); });
+
+    function filterAccounts(all, activeList) {
+        const text = searchEl.value.trim().toLowerCase();
+        const list = text ? all.filter(a => [a.name, a.comment].some(v => String(v ?? '').toLowerCase().includes(text))) : all;
         if (activeFilter === 'all') return list;
         return list.filter(account => {
             const isOnline = activeList.some(a => a.name === account.name);

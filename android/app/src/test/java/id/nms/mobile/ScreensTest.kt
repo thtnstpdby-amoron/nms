@@ -376,7 +376,8 @@ class ScreensTest {
         bell.performClick()
         assertTrue(texts(app).toString(), "Weak signal · Budi" in texts(app))
         tap(app, "Weak signal · Budi")
-        assertTrue("Request a job" in texts(app))
+        assertTrue("the client of the alert opens", app.top is ClientScreen)
+        app.replace(AlertScreen(app, app.live!!.alerts[0]))
         tap(app, "Request a job")
         assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Send the request", "Deadline")))
         assertFalse("Who does it (one or more)" in texts(app))
@@ -469,15 +470,55 @@ class ScreensTest {
         assertEquals(3, shown.size())
         live.receive("""{"type":"notification-resolved","data":{"id":2}}""")
         assertEquals(2, shown.size())
-        live.receive("""{"type":"notification-job","data":{"event":"assigned","id":9,"title":"Fix","message":"New job from boss","assignedAt":"2026-12-28T10:00:00.000Z"}}""")
+        live.receive("""{"type":"notification-job","data":{"event":"assigned","id":9,"title":"Fix","message":"New job from boss","notice":21}}""")
         assertEquals(3, shown.size())
-        fun job(id: Int, at: String) = JSONObject("""{"id":$id,"status":"assigned","title":"t","creator":"b","assignedAt":"$at"}""")
-        service.newJobs(listOf(job(9, "2026-12-28T10:00:00.000Z"), job(10, "2026-12-28T11:00:00.000Z")))      // 10 was missed
-        assertEquals(4, shown.size())
-        service.newJobs(listOf(job(10, "2026-12-28T11:00:00.000Z")))
-        assertEquals(4, shown.size())
+        fun notice(n: Int, job: Int, event: String = "requested") = """{"notice":$n,"id":$job,"event":"$event","title":"t","message":"lead asks for a job","at":"2026-12-28T11:00:00.000Z"}"""
+        service.missedJobs(JSONObject("""{"last":22,"notices":[${notice(20, 8, "removed")},${notice(21, 9)},${notice(22, 10)}]}"""))      // 21 is known
+        assertEquals(5, shown.size())
+        shown.setNotificationsEnabled(true)
+        service.missedJobs(JSONObject("""{"last":22,"notices":[${notice(22, 10)}]}"""))
+        assertEquals(5, shown.size())
+        assertEquals(22L, context.getSharedPreferences("nms", 0).getLong("lastNotice", -1))
+        // Every kind of alert is loud, except when many come at once.
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        assertTrue(manager.notificationChannels.filter { it.id.startsWith("loud-") }.let { l -> l.size == 4 && l.all { it.importance == android.app.NotificationManager.IMPORTANCE_HIGH } })
+        assertFalse(AlertService.muted(context))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(5))
+        live.receive("""{"type":"notification-new","data":{"id":30,"category":"PPPOE_DISCONNECT","device_type":"router","device_id":"r","device_name":"R1","message":"PPPoE user 'budi' disconnected.","read":false,"resolved_at":null,"customer_id":7,"onu_olt_id":"1","onu_index":"10.1","pppoe_user":"budi"}}""")
+        live.receive("""{"type":"notification-new","data":{"id":31,"category":"PPPOE_DISCONNECT","device_type":"router","device_id":"r","message":"x","read":false,"resolved_at":null}}""")
+        fun one(message: String) = shown.allNotifications.first { it.extras.getString("android.text") == message }
+        assertEquals("loud-pppoe", one("PPPoE user 'budi' disconnected.").channelId)
+        assertNull("the first one rings", one("PPPoE user 'budi' disconnected.").group)
+        assertEquals("the next one within seconds does not", "burst", one("x").group)
+        // Pressing them opens what they are about, also when the app was closed.
+        fun press(n: android.app.Notification) = Robolectric.buildActivity(MainActivity::class.java, shadowOf(n.contentIntent).savedIntent).create().get()
+        assertTrue(press(one("PPPoE user 'budi' disconnected.")).top is ClientScreen)
+        assertEquals(10L, (press(shown.getNotification("job", 10)).top as JobScreen).id)
+        assertTrue(press(shown.getNotification("job", 8)).top is WorkJobsScreen)
         service.onSessionEnded()
         assertTrue(shown.allNotifications.any { it.extras.getString("android.title") == "Please sign in again" })
+    }
+
+    @Test fun anAlertOpensWhatItIsAbout() {
+        fun alert(more: String) = parseAlert(JSONObject("""{"id":1,"category":"X","message":"m",$more}"""))
+        val sa = start(Roles.SUPER_ADMIN)
+        val lead = start(Roles.LEAD_TECHNICIAN)
+        val onu = alert(""""device_type":"olt","device_id":"1:10.2"""")
+        assertEquals("1" to "10.2", onu.onuOltId to onu.onuIndex)
+        assertTrue(alertPage(lead, onu) is OnuScreen)
+        assertTrue(alertPage(lead, alert(""""device_type":"olt","device_id":"1:10.2","customer_id":7""")) is ClientScreen)
+        assertTrue(alertPage(lead, alert(""""device_type":"olt","device_id":"1"""")) is OltScreen)
+        val user = alert(""""device_type":"router","device_id":"r","pppoe_user":"Budi"""")
+        val page = alertPage(sa, user)
+        assertTrue(page is PppoeScreen)
+        sa.push(page)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("budi", page(sa).filterIsInstance<EditText>().first().text.toString())
+        assertTrue("no router page for the lead", alertPage(lead, user) is AlertScreen)
+        assertTrue(alertPage(sa, alert(""""device_type":"router","device_id":"r"""")) is RouterScreen)
+        assertEquals(user, parseAlert(JSONObject(user.pack())))
+        AlertService.test(context)
+        assertTrue(shadowOf(context.getSystemService(android.app.NotificationManager::class.java)).allNotifications.any { it.extras.getString("android.title") == "Test alert" })
     }
 
     @Test fun theRestoredSessionSkipsSignIn() {

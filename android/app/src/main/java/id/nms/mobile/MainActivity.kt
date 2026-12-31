@@ -60,26 +60,33 @@ class MainActivity : Activity(), LiveListener {
         enter(saved)
         if (reopenSettings) { select(Tab.MORE); push(SettingsScreen(this)) }
         reopenSettings = false
-        openAlerts(intent)
+        openFrom(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openAlerts(intent)
+        openFrom(intent)
     }
 
-    private fun openAlerts(intent: Intent?) {
-        if (session == null) return
-        if (intent?.getBooleanExtra(AlertService.OPEN_JOBS, false) == true) {
-            intent.removeExtra(AlertService.OPEN_JOBS)
+    /** A pressed notification: the page of what it is about. */
+    private fun openFrom(intent: Intent?) {
+        val role = session?.role ?: return
+        fun take(key: String) = intent?.getStringExtra(key)?.also { intent.removeExtra(key) }
+        take(AlertService.OPEN_JOB)?.let { id ->
+            if (!Roles.canSeeJobs(role)) return
             select(Tab.HOME)
-            return openJobs()
+            id.toLongOrNull()?.let { push(JobScreen(this, it, tr("Job"))) } ?: openJobs()
+            return
         }
-        if (intent?.getBooleanExtra(AlertService.OPEN_ALERTS, false) != true) return
-        intent.removeExtra(AlertService.OPEN_ALERTS)
+        val alert = take(AlertService.OPEN_ALERT) ?: return
+        if (!Roles.canSeeAlerts(role)) return
         select(Tab.HOME)
-        if (Roles.canSeeAlerts(session!!.role)) push(AlertsScreen(this))
+        val a = try { parseAlert(JSONObject(alert)) } catch (_: org.json.JSONException) { null } ?: return push(AlertsScreen(this))
+        push(alertPage(this, a))
+        if (live?.connected == true) live?.markRead(a) else readLater = a
     }
+    /** Opened from a notification before the connection was there. */
+    private var readLater: Alert? = null
 
     /** The jobs page: a tab for technicians, else a page of its own. */
     fun openJobs() = if (Tab.JOBS in tabViews) select(Tab.JOBS) else push(WorkJobsScreen(this))
@@ -87,7 +94,6 @@ class MainActivity : Activity(), LiveListener {
     override fun onStart() {
         super.onStart()
         started = true
-        visible = true
         live?.start()
         checkSession()
         AlertService.sync(this)
@@ -97,7 +103,6 @@ class MainActivity : Activity(), LiveListener {
 
     override fun onStop() {
         started = false
-        visible = false
         top?.paused()
         live?.stop()
         main.removeCallbacks(ticker)
@@ -159,9 +164,9 @@ class MainActivity : Activity(), LiveListener {
 
     override fun onSessionEnded() = endSession(tr("Your session has ended. Please sign in again."))
     override fun onError(message: String) = toast(message)
-    override fun onNewAlert(alert: Alert) = toast(categoryLabel(alert.category) + ": " + alert.message)
+    override fun onNewAlert(alert: Alert) { if (!AlertService.announces(this)) toast(categoryLabel(alert.category) + ": " + alert.message) }
     override fun onJob(job: JSONObject) {
-        toast(job.optString("message") + ": " + job.optString("title"))
+        if (!AlertService.announces(this)) toast(job.optString("message") + ": " + job.optString("title"))
         top?.takeIf { it is WorkJobsScreen || (it is JobScreen && it.id == job.optLong("id")) || it is HomeScreen }?.refresh()
     }
 
@@ -360,7 +365,7 @@ class MainActivity : Activity(), LiveListener {
         updateTabs()
         val top = stack.lastOrNull() ?: return
         top.update()
-        if (reconnected) top.refresh()
+        if (reconnected) { readLater?.let { live?.markRead(it) }; readLater = null; top.refresh() }
     }
 
     @Deprecated("Used on every supported Android version")
@@ -489,7 +494,5 @@ class MainActivity : Activity(), LiveListener {
         private const val PERMISSION = 2
         private const val PHOTO = 3
         private var reopenSettings = false
-        /** The app is on the screen: it shows new alerts itself. */
-        @Volatile var visible = false; private set
     }
 }

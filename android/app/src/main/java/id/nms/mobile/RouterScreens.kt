@@ -145,7 +145,7 @@ abstract class RouterList(app: MainActivity, protected val id: String, title: St
     override val subtitle get() = live.router(id)?.name ?: ""
     override val poll = true
     override fun refresh() { requests.forEach { live.send(it, "routerId" to id) } }
-    override fun header(): View = ui.column(ui.search(tr("Search…")) { query = it; update() })
+    override fun header(): View = ui.column(ui.search(tr("Search…"), query) { query = it; update() })
     protected val items get() = live.list(type, id)
     protected val up get() = live.router(id)?.let { isUp(it.status) } == true
     override fun statusKey() = listOf(up, items?.isEmpty())
@@ -158,7 +158,8 @@ abstract class RouterList(app: MainActivity, protected val id: String, title: St
     protected fun match(vararg texts: String?) = query.isEmpty() || texts.any { it?.lowercase()?.contains(query) == true }
 }
 
-class PppoeScreen(app: MainActivity, id: String) : RouterList(app, id, tr("PPPoE accounts"), "pppoe-list", "get-pppoe", "get-ppp-profiles", "get-ppp-active") {
+class PppoeScreen(app: MainActivity, id: String, find: String = "") : RouterList(app, id, tr("PPPoE accounts"), "pppoe-list", "get-pppoe", "get-ppp-profiles", "get-ppp-active") {
+    init { query = find.lowercase() }
     private var filter = 0
     private val chips by lazy { FrameLayout(app) }
     override fun actions() = if (superAdmin) listOf(Action(R.drawable.ic_plus, tr("Add account")) { edit(null) }) else emptyList()

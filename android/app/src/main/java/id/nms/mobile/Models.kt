@@ -26,7 +26,9 @@ data class Onu(val index: String, val name: String, val status: String, val rxDb
 
 data class Alert(
     val id: Long, val category: String, val deviceType: String?, val deviceId: String?, val device: String?,
-    val message: String, val at: String?, val read: Boolean, val resolved: Boolean, val customerId: Long? = null
+    val message: String, val at: String?, val read: Boolean, val resolved: Boolean, val customerId: Long? = null,
+    /** The ONU it is about; for a PPPoE user the one linked to the account. */
+    val onuOltId: String? = null, val onuIndex: String? = null, val pppoeUser: String? = null
 )
 
 fun isUp(status: String) = status == "connected" || status == "degraded"
@@ -82,7 +84,15 @@ fun parseOnu(o: JSONObject): Onu {
         (o.str("status") ?: "unknown").lowercase(), o.num("rxPowerDbm"), o)
 }
 
-fun parseAlert(o: JSONObject) = Alert(
-    o.optLong("id"), o.optString("category"), o.str("device_type"), o.str("device_id"), o.str("device_name"),
-    o.str("message") ?: "", o.str("occurred_at") ?: o.str("created_at"), o.optBoolean("read"), o.str("resolved_at") != null, o.num("customer_id")?.toLong()
-)
+fun parseAlert(o: JSONObject): Alert {
+    val device = o.str("device_id")
+    val onu = device?.takeIf { o.str("device_type") == "olt" && ':' in it }
+    return Alert(
+        o.optLong("id"), o.optString("category"), o.str("device_type"), device, o.str("device_name"),
+        o.str("message") ?: "", o.str("occurred_at") ?: o.str("created_at"), o.optBoolean("read"), o.str("resolved_at") != null, o.num("customer_id")?.toLong(),
+        o.str("onu_olt_id") ?: onu?.substringBefore(':'), o.str("onu_index") ?: onu?.substringAfter(':'), o.str("pppoe_user"))
+}
+
+/** What a notification takes along, so that the page opens before the list of alerts is loaded. */
+fun Alert.pack() = json("id" to id, "category" to category, "device_type" to deviceType, "device_id" to deviceId, "device_name" to device, "message" to message, "occurred_at" to at,
+    "read" to read, "resolved_at" to if (resolved) at ?: "yes" else null, "customer_id" to customerId, "onu_olt_id" to onuOltId, "onu_index" to onuIndex, "pppoe_user" to pppoeUser).toString()

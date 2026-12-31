@@ -82,6 +82,13 @@ For alerts that arrive on time:
 1. Allow notifications.
 2. Allow the app to run in the background (Settings shows this until it is done).
 3. On Xiaomi, Oppo, Vivo, Realme and some others, also allow "Autostart" in the Android settings.
+4. Press **Send a test alert** in Settings. It must make a sound. Settings also warns when an alert channel is silent or the notification volume is off.
+
+Pressing an alert, in Android or in the app, opens what it is about: the client, else the ONU, the OLT or the router. A PPPoE alert opens the client when the account is linked to an ONU, else the account on its router (SA(HAL) only). A job message opens the job.
+
+- **Channels:** Android keeps the first importance of a channel for good. To make a channel louder it needs a new name (`loud-…` in `AlertService.kt`).
+- **Many at once:** ONU, client and PPPoE alerts within 3 seconds of another alert come without a sound of their own. OLT, router and job messages always ring.
+- **Job messages:** the server keeps them for 30 days (`job_notices`). After a time without network the app asks for what it missed.
 
 ## Texts and icons
 

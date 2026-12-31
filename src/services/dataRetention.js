@@ -84,6 +84,8 @@ async function purgeOldRows() {
         [SYSTEM_ALERTS_RETENTION_MS]
     );
 
+    await pool.query(`DELETE FROM job_notices WHERE created_at < now() - interval '30 days'`);
+
     await pool.query(
         `DELETE FROM system_alerts WHERE id IN (
             SELECT id FROM (

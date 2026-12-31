@@ -14,7 +14,7 @@ import { isSuperAdmin, hasRouterAccess, canSeeAlerts, canSeeJobs } from '../util
 import { mountJobsCard } from '../components/jobForm.js';
 import { mountProblemsCard } from '../components/problemsCard.js';
 import { formatBytes } from '../utils/formatters.js';
-import { notificationItemHtml } from '../core/shell.js';
+import { notificationItemHtml, openAlert } from '../core/shell.js';
 import {
     icon, esc, pageHeader, deviceStatusBadge, isDeviceUp, onuHealthBucket,
     fmtNumber, fmtTime, fmtRelative, fmtTicks, vendorLabel, emptyState
@@ -411,7 +411,7 @@ export function renderDashboardPage({ appView }) {
         if (eventsTab === 'alerts') {
             const items = store.notifications || [];
             html = items.length
-                ? items.slice(0, 8).map(n => notificationItemHtml(n, { asButton: false })).join('')
+                ? items.slice(0, 8).map(n => notificationItemHtml(n)).join('')
                 : emptyState({ iconName: 'checkCircle', title: 'No recent alerts', desc: 'ONU offline, OLT and router disconnect events will appear here as they happen.' });
             $('events-foot').textContent = items.length ? `${store.unreadCount || 0} unread` : '';
             $('events-link').href = '#/notifications';
@@ -475,6 +475,9 @@ export function renderDashboardPage({ appView }) {
     };
     $('dash-add-olt')?.addEventListener('click', openAddOltWindow);
     appView.querySelector('.dashboard').addEventListener('click', (e) => {
+        const alertId = e.target.closest('.notif-item')?.dataset.id;
+        const alert = alertId && store.notifications.find(n => String(n.id) === alertId);
+        if (alert) return openAlert(alert);
         if (e.target.closest('[data-act="add-olt"]')) openAddOltWindow();
         if (e.target.closest('[data-act="retry-activity"]')) { activity = null; activityError = null; renderEvents(); loadActivity(); }
         const row = e.target.closest('tr[data-href]');

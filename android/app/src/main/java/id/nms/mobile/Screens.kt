@@ -219,11 +219,25 @@ fun Screen.alertRow(a: Alert): Row {
     return Row(listOfNotNull(categoryLabel(a.category), a.device).joinToString(" · "), a.message + "\n" + Format.ago(a.at) + if (a.resolved) " · " + tr("Resolved") else "",
         tone = if (a.resolved) colors.success else if (a.category == "ONU_WEAK_SIGNAL") colors.warning else colors.danger, icon = icon, strong = !a.read) {
         app.live?.markRead(a)
-        app.push(AlertScreen(app, a))
+        AlertService.dismiss(app, a)
+        app.push(alertPage(app, a))
     }
 }
 
-/** One alert, and what can be done about it. */
+/** The page of what an alert is about: the client, else the ONU, the PPPoE account, the OLT or the router. */
+fun alertPage(app: MainActivity, a: Alert): Screen {
+    val role = app.session!!.role
+    val device = a.deviceId
+    return when {
+        a.customerId != null && Roles.canSeeClients(role) -> ClientScreen(app, a.customerId, tr("Client"))
+        a.onuOltId != null && a.onuIndex != null && Roles.hasOltAccess(role) -> OnuScreen(app, a.onuOltId, a.onuIndex, "ONU")
+        device != null && a.deviceType == "olt" && Roles.hasOltAccess(role) -> OltScreen(app, device, a.device ?: "OLT")
+        device != null && a.deviceType == "router" && Roles.canSeeRouters(role) -> if (a.pppoeUser != null) PppoeScreen(app, device, a.pppoeUser) else RouterScreen(app, device, a.device ?: "Router")
+        else -> AlertScreen(app, a)
+    }
+}
+
+/** One alert, for whoever cannot open the device itself. */
 class AlertScreen(app: MainActivity, private val first: Alert) : PageScreen(app, categoryLabel(first.category)) {
     private val a get() = live.alerts.find { it.id == first.id } ?: first
     private val client = Data { a.customerId?.let { api("GET", "/api/customers/$it").getJSONObject("customer") } }
@@ -313,7 +327,12 @@ class SettingsScreen(app: MainActivity) : PageScreen(app, tr("Settings")) {
     private val notificationsAllowed get() = app.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
     private val unrestricted get() = app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName)
 
-    override fun state() = listOf(Settings.notifications(app), notificationsAllowed, unrestricted)
+    private val muted get() = AlertService.muted(app)
+    private val noVolume get() = app.getSystemService(android.media.AudioManager::class.java).getStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION) == 0
+    override val poll = true
+    override fun resumed() = update()
+
+    override fun state() = listOf(Settings.notifications(app), notificationsAllowed, unrestricted, muted, noVolume)
 
     private fun choice(icon: Int, label: String, key: String, current: String, options: List<Option>): View = ui.surface(ui.row(
         ui.badge(icon, colors.primary), ui.text(label, 15f, bold = true),
@@ -341,6 +360,11 @@ class SettingsScreen(app: MainActivity) : PageScreen(app, tr("Settings")) {
         if (!unrestricted) rows += Row(tr("Let the app run in the background"), tr("Without this, Android delays alerts while the phone sleeps."), icon = R.drawable.ic_zap, tone = colors.warning) {
             app.open(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${app.packageName}")))
         }
+        if (notificationsAllowed && muted) rows += Row(tr("Some alerts make no sound"), tr("They are set to silent in the Android settings."), icon = R.drawable.ic_alert, tone = colors.warning) { openChannels() }
+        if (noVolume) rows += Row(tr("The notification volume is off"), tr("Turn it up with the volume buttons of the phone."), icon = R.drawable.ic_alert, tone = colors.warning) {
+            app.open(Intent(android.provider.Settings.ACTION_SOUND_SETTINGS))
+        }
+        if (notificationsAllowed) rows += Row(tr("Send a test alert"), tr("You should hear it and see it at the top of the screen."), icon = R.drawable.ic_bell) { AlertService.test(app) }
         rows += Row(tr("Sound and importance"), tr("For each kind of alert"), icon = R.drawable.ic_sliders) { openChannels() }
         add(group(rows))
         if (Build.MANUFACTURER.lowercase() in listOf("xiaomi", "oppo", "vivo", "realme", "huawei"))

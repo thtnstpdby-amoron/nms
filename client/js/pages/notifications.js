@@ -4,7 +4,7 @@
 // endpoint (/api/device-notifications), which returns a longer history.
 
 import { store } from '../core/store.js';
-import { notificationItemHtml, renderMarkAllButton, markAllNotificationsReadWithFeedback } from '../core/shell.js';
+import { alertHref, notificationItemHtml, openAlert, renderMarkAllButton, markAllNotificationsReadWithFeedback } from '../core/shell.js';
 import { canAssignJobs } from '../utils/roles.js';
 import { openJobForm } from '../components/jobForm.js';
 import { clientHref } from '../components/clients.js';
@@ -134,7 +134,7 @@ export function renderNotificationsPage({ appView }) {
         const list = $('ntf-list');
         if (list._last !== html) { list._last = html; list.innerHTML = html; }
         $('ntf-foot').innerHTML = tab === 'recent'
-            ? `<span>${store.unreadCount || 0} unread · showing the most recent alerts kept by the server</span><span class="text-tertiary">Click an alert to mark it read</span>`
+            ? `<span>${store.unreadCount || 0} unread · showing the most recent alerts kept by the server</span><span class="text-tertiary">Click an alert to open the client or the device</span>`
             : `<span>${history ? `${history.length} entries` : ''}</span>`;
     }
 
@@ -152,10 +152,8 @@ export function renderNotificationsPage({ appView }) {
             return;
         }
         const item = e.target.closest('.notif-item');
-        if (item && tab === 'recent') {
-            const n = (store.notifications || []).find(x => String(x.id) === item.dataset.id);
-            if (n && !n.read) store.markNotificationRead(n.id);
-        }
+        const n = item && (tab === 'recent' ? store.notifications : history)?.find(x => String(x.id) === item.dataset.id);
+        if (n) openAlert(n);
     });
     $('ntf-state').addEventListener('change', (e) => { state = e.target.value; render(); });
     $('ntf-device').addEventListener('change', (e) => { device = e.target.value; loadHistory(); });
@@ -165,10 +163,21 @@ export function renderNotificationsPage({ appView }) {
         if (r && r.updated > 0 && tab === 'device' && device) loadHistory();
     });
 
+    // From a push notification: straight to what it is about, once the list is here.
+    let wanted = new URLSearchParams(window.location.hash.split('?')[1]).get('open');
+    function openWanted() {
+        const n = wanted && (store.notifications || []).find(x => String(x.id) === wanted);
+        if (!n) return;
+        wanted = null;
+        if (alertHref(n) === '#/notifications') store.markNotificationRead(n.id); else openAlert(n);
+    }
+    const changed = () => { render(); openWanted(); };
+
     store.init();
     store.getNotifications();
-    store.subscribe(render);
+    store.subscribe(changed);
     render();
+    setTimeout(openWanted);
 
-    return () => store.unsubscribe(render);
+    return () => { wanted = null; store.unsubscribe(changed); };
 }

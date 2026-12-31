@@ -113,7 +113,7 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
     private val pending get() = PhotoProvider.file(app, id).takeIf { it.length() > 0 }
 
     override val poll = true
-    override fun refresh() = data.load()
+    override fun refresh() { data.load(); AlertService.dismissJob(app, id) }
     override fun state() = listOf(data.value?.toString(), data.error, sending, pending?.length())
 
     private var barFor: Any? = null

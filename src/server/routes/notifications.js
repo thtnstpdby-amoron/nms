@@ -33,7 +33,7 @@ router.get('/', requireApiAuth, async (req, res) => {
             return res.status(403).json({ error: 'You do not have access to this device.' });
         }
 
-        const notifications = await notificationService.getNotificationsForDevice(deviceType, deviceId);
+        const notifications = await notificationService.getNotificationsForDevice(deviceType, deviceId, req.session);
         res.json({ notifications });
     } catch (err) {
         console.error(err);

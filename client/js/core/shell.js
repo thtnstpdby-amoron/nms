@@ -424,6 +424,21 @@ function renderConn() {
 const CAT_TONE = { ONU_WEAK_SIGNAL: 'warning', ONU_OFFLINE: 'danger', OLT_DISCONNECT: 'danger', ROUTER_DISCONNECT: 'danger', PPPOE_DISCONNECT: 'warning' };
 const CAT_ICON = { ONU_WEAK_SIGNAL: 'signal', ONU_OFFLINE: 'onu', OLT_DISCONNECT: 'olt', ROUTER_DISCONNECT: 'router', PPPOE_DISCONNECT: 'userX' };
 
+/** The page of what an alert is about: the client, else the ONU, the PPPoE accounts, the OLT or the router. */
+export function alertHref(n) {
+    const e = encodeURIComponent;
+    if (n.customer_id) return clientHref(n.customer_id);
+    if (n.onu_olt_id && n.onu_index) return `#/olt/${e(n.onu_olt_id)}/onu/${e(n.onu_index)}`;
+    if (n.device_type === 'olt') return `#/olt-details?id=${e(n.device_id)}`;
+    if (n.device_type === 'router' && hasRouterAccess(user())) return n.pppoe_user ? `#/pppoe?id=${e(n.device_id)}&find=${e(n.pppoe_user)}` : `#/router-details?id=${e(n.device_id)}`;
+    return '#/notifications';
+}
+
+export function openAlert(n) {
+    if (!n.read) store.markNotificationRead(n.id);
+    window.location.hash = alertHref(n);
+}
+
 export function notificationItemHtml(n, { asButton = true } = {}) {
     const resolved = !!n.resolved_at;
     const tone = resolved ? 'success' : (CAT_TONE[n.category] ?? 'neutral');
@@ -740,7 +755,7 @@ export function mountShell() {
         const item = e.target.closest('.notif-item');
         if (!item) return;
         const n = (store.notifications || []).find(x => String(x.id) === item.dataset.id);
-        if (n) store.markNotificationRead(n.id);
+        if (n) { notifDd.close(); openAlert(n); }
     });
 
     // Theme
@@ -765,14 +780,15 @@ export function mountShell() {
             message: n.message,
             tone: CAT_TONE[n.category] ?? 'info',
             timeout: 7000,
-            iconHtml: icon(CAT_ICON[n.category] ?? 'bell', { size: 18 })
+            iconHtml: icon(CAT_ICON[n.category] ?? 'bell', { size: 18 }),
+            onClick: () => openAlert(n)
         });
     });
 
     // A job was given to this user, or changed (beta).
     window.addEventListener('nms-job', (e) => {
         playNotificationSound();
-        toast({ title: e.detail?.message ?? 'Jobs', message: e.detail?.title ?? '', tone: 'info', timeout: 7000, iconHtml: icon('list', { size: 18 }) });
+        toast({ title: e.detail?.message ?? 'Jobs', message: e.detail?.title ?? '', tone: 'info', timeout: 7000, iconHtml: icon('list', { size: 18 }), onClick: () => { window.location.hash = e.detail?.id && e.detail.event !== 'removed' ? `#/job?id=${e.detail.id}` : '#/jobs'; } });
     });
 
     store.subscribe(() => { renderNav(); renderCrumbs(); renderBell(); renderConn(); refreshContextSlots(); });

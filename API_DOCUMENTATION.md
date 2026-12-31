@@ -25,7 +25,7 @@ All REST and WebSocket endpoints below require an authenticated session
 | GET | `/api/push/public-key` | VAPID public key, for the browser push subscription flow. |
 | POST | `/api/push/subscribe` / `/api/push/unsubscribe` | Manage this browser's push subscription. |
 | GET | `/api/activity-log` | Query the audit log (category/actor/date/search filters). |
-| GET | `/api/device-notifications` | In-app notification feed. |
+| GET | `/api/device-notifications` | In-app notification feed. Alerts name what they are about: `customer_id`, `onu_olt_id` + `onu_index`, `pppoe_user`. |
 | GET | `/api/areas`, `/api/areas/manage` | List / manage area definitions. |
 | POST | `/api/areas/manage` | Create or update an area. |
 | DELETE | `/api/areas/manage/:id` | Delete an area. |
@@ -66,6 +66,7 @@ All REST and WebSocket endpoints below require an authenticated session
 | GET/POST | `/api/jobs` | Beta. Jobs the caller may see (`?mine=1`: own jobs, `?customer=ID`: of one client); create one for a team (SA(HAL)). |
 | POST | `/api/jobs/requests` | Beta. A lead technician asks for a job. |
 | GET | `/api/jobs/assignees` | Beta. Technicians and lead technicians with their open jobs (SA(HAL)). |
+| GET | `/api/jobs/notices?after=ID` | Beta. What the caller was told about jobs since that notice (`{last, notices}`), for a phone that was offline. |
 | GET/PATCH | `/api/jobs/:id` | Beta. One job with client, photos and report; change it or approve a request (SA(HAL)). |
 | POST | `/api/jobs/:id/status` | Beta. `{status, report}`: `in_progress`, `done` (needs a report), `cancelled`, `rejected` or `assigned` (open again). |
 | POST | `/api/jobs/:id/delay`, `/api/jobs/:id/delay/answer` | Beta. The team asks for another day `{to, reason}`; SA(HAL) answers `{accept}`. |

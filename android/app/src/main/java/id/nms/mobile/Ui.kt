@@ -255,12 +255,13 @@ class Ui(val c: Context) {
         setOnFocusChangeListener { _, on -> background = round(colors.field, 14, if (on) colors.primary else colors.border) }
     }
 
-    fun search(hintText: String, onText: (String) -> Unit) = input(hintText, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
+    fun search(hintText: String, value: String = "", onText: (String) -> Unit) = input(hintText, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
         val d = c.getDrawable(R.drawable.ic_search)!!.mutate()
         d.setBounds(0, 0, dp(18), dp(18))
         d.setTint(colors.muted)
         setCompoundDrawablesRelative(d, null, null, null)
         compoundDrawablePadding = dp(10)
+        setText(value)
         onText { onText(it.trim().lowercase()) }
     }
 

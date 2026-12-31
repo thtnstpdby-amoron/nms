@@ -37,7 +37,7 @@ object SessionStore {
         prefs(c).edit().putString("session", o.toString()).putString("server", s.server).putString("username", s.username).apply()
     }
 
-    fun clear(c: Context) = prefs(c).edit().remove("session").remove("lastAlert").remove("lastJob").apply()
+    fun clear(c: Context) = prefs(c).edit().remove("session").remove("lastAlert").remove("lastNotice").apply()
 }
 
 /**
@@ -64,7 +64,7 @@ class AlertService : Service(), LiveListener {
         super.onCreate()
         running = this
         texts = Settings.wrap(this)
-        createChannels()
+        createChannels(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
     }
 
@@ -98,6 +98,7 @@ class AlertService : Service(), LiveListener {
     fun check() {
         getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nms:alerts").acquire(10_000)
         live?.retryNow()
+        if (live?.connected == true && !caughtUp) missedJobs()
         nextCheck()
     }
 
@@ -110,18 +111,19 @@ class AlertService : Service(), LiveListener {
     override fun onChange() {
         val live = live ?: return
         notifications.notify(STATUS_ID, status())
-        if (live.connected && !wasConnected) missedJobs()
+        if (!live.connected) caughtUp = false
+        else if (!wasConnected) missedJobs()
         wasConnected = live.connected
         if (!live.alertsLoaded) return
         val known = getSharedPreferences("nms", MODE_PRIVATE).getLong("lastAlert", -1)
         val newest = live.alerts.maxOfOrNull { it.id } ?: 0
         if (known >= 0) {
             val missed = live.alerts.filter { it.id > known && !it.read && !it.resolved }
-            if (missed.size > MAX_SINGLE) notifications.notify(MISSED_ID, build(channel(missed[0]), tr("%d new alerts", missed.size), missed.take(5).joinToString("\n") { it.message }, null))
+            if (missed.size > MAX_SINGLE) notifications.notify(MISSED_ID, build(DEVICES, tr("%d new alerts", missed.size), missed.take(5).joinToString("\n") { it.message }, null, open(0, OPEN_ALERT, "")))
             else missed.forEach(::show)
         }
         remember(newest)
-        live.alerts.filter { it.resolved && it.id in shown }.forEach { shown -= it.id; notifications.cancel(it.id.toInt() + FIRST_ALERT_ID) }
+        live.alerts.filter { it.resolved && it.id in shown }.forEach { shown -= it.id; dismiss(this, it) }
     }
 
     override fun onNewAlert(alert: Alert) {
@@ -129,38 +131,46 @@ class AlertService : Service(), LiveListener {
         remember(alert.id)
     }
 
+    // Every message about a job has a number. The server keeps them, so what
+    // came while the phone slept or had no network is asked for afterwards.
+    private val notices = HashSet<Long>()
+    private var caughtUp = false
+
     override fun onJob(job: JSONObject) {
-        if (job.optString("event") == "assigned") rememberJob(job.str("assignedAt") ?: "0")
-        showJob(job.optLong("id"), job.optString("message"), job.optString("title"))
+        val number = job.num("notice")?.toLong()
+        if (number != null && !notices.add(number)) return
+        if (number != null && caughtUp) rememberNotice(number)
+        showJob(job)
     }
 
-    private fun showJob(id: Long, title: String, message: String) {
-        if (MainActivity.visible) return
-        notifications.notify("job", id.toInt(), build(JOBS, title, message, null, OPEN_JOBS))
+    private fun showJob(job: JSONObject) {
+        val id = job.optLong("id")
+        val page = if (job.optString("event") == "removed") "" else "$id"
+        notifications.notify("job", id.toInt(), build(JOBS, job.optString("message"), job.optString("title"), job.str("at"), open(FIRST_JOB_CODE + id.toInt(), OPEN_JOB, page)))
     }
 
-    // Jobs that were given while the phone had no connection.
+    private fun lastNotice() = getSharedPreferences("nms", MODE_PRIVATE).getLong("lastNotice", -1)
+    private fun rememberNotice(number: Long) {
+        if (number > lastNotice()) getSharedPreferences("nms", MODE_PRIVATE).edit().putLong("lastNotice", number).apply()
+    }
+
     private fun missedJobs() {
         val s = session?.takeIf { Roles.canSeeJobs(it.role) } ?: return
+        val last = lastNotice()
         Thread {
-            val jobs = try { Api.call(s, "GET", "/api/jobs?mine=1").optJSONArray("jobs").map { it } } catch (_: Exception) { return@Thread }
-            main.post { if (running === this && s == session) newJobs(jobs) }
+            val answer = try { Api.call(s, "GET", "/api/jobs/notices" + if (last >= 0) "?after=$last" else "") } catch (_: Exception) { return@Thread }
+            main.post { if (running === this && s == session) missedJobs(answer) }
         }.start()
     }
 
-    internal fun newJobs(jobs: List<JSONObject>) {
-        val last = getSharedPreferences("nms", MODE_PRIVATE).getString("lastJob", null)
-        if (last != null) jobs.filter { it.optString("status") == "assigned" && (it.str("assignedAt") ?: "") > last }.forEach { showJob(it.optLong("id"), tr("New job from %s", it.optString("creator")), it.optString("title")) }
-        rememberJob(jobs.maxOfOrNull { it.str("assignedAt") ?: "0" } ?: "0")
-    }
-
-    private fun rememberJob(at: String) {
-        val prefs = getSharedPreferences("nms", MODE_PRIVATE)
-        if (at > (prefs.getString("lastJob", null) ?: "")) prefs.edit().putString("lastJob", at).apply()
+    internal fun missedJobs(answer: JSONObject) {
+        answer.optJSONArray("notices").map { it }.filter { notices.add(it.optLong("notice")) }.forEach(::showJob)
+        rememberNotice(maxOf(answer.optLong("last"), notices.maxOrNull() ?: 0))
+        caughtUp = true
     }
 
     override fun onSessionEnded() {
-        notifications.notify(MISSED_ID, build(DEVICES, tr("Please sign in again"), tr("Alerts are paused until you sign in."), null))
+        notifications.notify(MISSED_ID, build(DEVICES, tr("Please sign in again"), tr("Alerts are paused until you sign in."), null, open(0, OPEN_ALERT, "")))
         stopSelf()
     }
 
@@ -170,10 +180,14 @@ class AlertService : Service(), LiveListener {
     }
 
     private fun show(a: Alert) {
-        if (MainActivity.visible) return           // the open app shows it itself
         shown += a.id
-        notifications.notify(a.id.toInt() + FIRST_ALERT_ID, build(channel(a), listOfNotNull(categoryLabel(a.category), a.device).joinToString(" · "), a.message, a.at))
+        // When a whole street goes down, one sound is enough.
+        val now = SystemClock.elapsedRealtime()
+        val quiet = channel(a) != DEVICES && now - lastSound < SOUND_PAUSE_MS
+        if (!quiet) lastSound = now
+        notifications.notify(alertCode(a), build(channel(a), listOfNotNull(categoryLabel(a.category), a.device).joinToString(" · "), a.message, a.at, open(alertCode(a), OPEN_ALERT, a.pack()), quiet))
     }
+    private var lastSound = -SOUND_PAUSE_MS
 
     // ---- notifications
 
@@ -183,44 +197,76 @@ class AlertService : Service(), LiveListener {
         else -> DEVICES
     }
 
-    private fun createChannels() {
-        fun add(id: String, name: String, importance: Int) = notifications.createNotificationChannel(NotificationChannel(id, name, importance))
-        add(DEVICES, tr("OLT and router down"), NotificationManager.IMPORTANCE_HIGH)
-        add(ONUS, tr("Client device offline or weak signal"), NotificationManager.IMPORTANCE_DEFAULT)
-        add(PPPOE, tr("PPPoE disconnect"), NotificationManager.IMPORTANCE_LOW)
-        add(JOBS, tr("Jobs"), NotificationManager.IMPORTANCE_HIGH)
-        add(STATUS, tr("Connection to the server"), NotificationManager.IMPORTANCE_MIN)
-    }
-
-    private val home get() = if (session?.role?.let(Roles::canSeeAlerts) == true) OPEN_ALERTS else OPEN_JOBS
-    private fun open(page: String = home) = PendingIntent.getActivity(this, if (page == OPEN_JOBS) 1 else 0, Intent(this, MainActivity::class.java).putExtra(page, true),
+    /** The page behind a notification; every one needs its own `code`. */
+    private fun open(code: Int, key: String, value: String): PendingIntent = PendingIntent.getActivity(this, code, Intent(this, MainActivity::class.java).putExtra(key, value),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun openHome() = if (session?.role?.let(Roles::canSeeAlerts) == true) open(0, OPEN_ALERT, "") else open(1, OPEN_JOB, "")
 
-    private fun build(channel: String, title: String, message: String, at: String?, page: String = home): Notification = Notification.Builder(texts, channel)
+    private fun build(channel: String, title: String, message: String, at: String?, page: PendingIntent, quiet: Boolean = false): Notification = Notification.Builder(texts, channel)
         .setSmallIcon(R.drawable.ic_bell).setColor(0xFF2563EB.toInt()).setContentTitle(title).setContentText(message)
-        .setStyle(Notification.BigTextStyle().bigText(message)).setContentIntent(open(page)).setAutoCancel(true)
+        .setCategory(if (channel == JOBS) Notification.CATEGORY_EVENT else Notification.CATEGORY_ERROR)
+        .setStyle(Notification.BigTextStyle().bigText(message)).setContentIntent(page).setAutoCancel(true)
+        // Only the summary of a group may ring, and there is none: no sound for this one.
+        .apply { if (quiet) setGroup("burst").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY) }
         .apply { try { setWhen(java.time.Instant.parse(at).toEpochMilli()).setShowWhen(true) } catch (_: Exception) { /* no time known */ } }
         .build()
 
     private fun status(): Notification = Notification.Builder(texts, STATUS).setSmallIcon(R.drawable.ic_brand).setColor(0xFF2563EB.toInt())
         .setContentTitle(if (live?.connected == true) tr("Watching your network") else tr("Connecting to the server…"))
-        .setContentIntent(open()).setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true).build()
+        .setContentIntent(openHome()).setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true).build()
 
     companion object {
-        const val OPEN_ALERTS = "openAlerts"
-        const val OPEN_JOBS = "openJobs"
-        private const val JOBS = "jobs"
-        private const val DEVICES = "devices"
-        private const val ONUS = "onus"
-        private const val PPPOE = "pppoe"
+        /** The alert (see Alert.pack), or empty for the list. */
+        const val OPEN_ALERT = "openAlert"
+        /** The number of the job, or empty for the list. */
+        const val OPEN_JOB = "openJob"
+        // Android keeps the first importance of a channel for good, also after it
+        // is deleted. Louder channels therefore need new names.
+        private const val JOBS = "loud-jobs"
+        private const val DEVICES = "loud-devices"
+        private const val ONUS = "loud-onus"
+        private const val PPPOE = "loud-pppoe"
+        private val OLD = listOf("jobs", "devices", "onus", "pppoe")
         private const val STATUS = "status"
         private const val STATUS_ID = 1
         private const val MISSED_ID = 2
+        private const val TEST_ID = 3
         private const val FIRST_ALERT_ID = 100
+        private const val FIRST_JOB_CODE = 1_000_000_000
+        private const val SOUND_PAUSE_MS = 3000L
         private const val MAX_SINGLE = 5
         private const val CHECK_MS = 15 * 60_000L
 
         internal var running: AlertService? = null
+
+        private fun alertCode(a: Alert) = a.id.toInt() + FIRST_ALERT_ID
+        private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
+        /** It was opened in the app: the notification is not needed any more. */
+        fun dismiss(c: Context, a: Alert) = manager(c).cancel(alertCode(a))
+        fun dismissJob(c: Context, id: Long) = manager(c).cancel("job", id.toInt())
+
+        /** Android shows and sounds the alerts, so the open app does not have to. */
+        fun announces(c: Context) = running?.live?.connected == true && manager(c).areNotificationsEnabled()
+
+        fun createChannels(c: Context) {
+            val m = manager(c)
+            OLD.forEach(m::deleteNotificationChannel)
+            fun add(id: String, name: String, importance: Int) = m.createNotificationChannel(NotificationChannel(id, name, importance).apply { if (importance == NotificationManager.IMPORTANCE_HIGH) enableVibration(true) })
+            add(DEVICES, tr("OLT and router down"), NotificationManager.IMPORTANCE_HIGH)
+            add(ONUS, tr("Client device offline or weak signal"), NotificationManager.IMPORTANCE_HIGH)
+            add(PPPOE, tr("PPPoE disconnect"), NotificationManager.IMPORTANCE_HIGH)
+            add(JOBS, tr("Jobs"), NotificationManager.IMPORTANCE_HIGH)
+            add(STATUS, tr("Connection to the server"), NotificationManager.IMPORTANCE_MIN)
+        }
+
+        /** The user, or the phone, made one of the alert channels silent. */
+        fun muted(c: Context) = manager(c).notificationChannels.any { it.id in listOf(JOBS, DEVICES, ONUS, PPPOE) && it.importance < NotificationManager.IMPORTANCE_DEFAULT }
+
+        fun test(c: Context) {
+            createChannels(c)
+            manager(c).notify(TEST_ID, Notification.Builder(c, PPPOE).setSmallIcon(R.drawable.ic_bell).setColor(0xFF2563EB.toInt()).setContentTitle(tr("Test alert"))
+                .setContentText(tr("Alerts of NMS look and sound like this.")).setAutoCancel(true).build())
+        }
 
         /** Administrators and viewers get no alerts and no jobs. */
         fun useful(role: String) = Roles.canSeeAlerts(role) || Roles.canSeeJobs(role)

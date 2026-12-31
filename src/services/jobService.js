@@ -150,11 +150,27 @@ async function superAdminIds() {
     return (await pool.query('SELECT id FROM users WHERE role = $1', [SUPER_ADMIN])).rows.map(r => r.id);
 }
 
+/** What this user was told about jobs after the notice `after`, oldest first; and the newest id. */
+async function noticesAfter(userId, after) {
+    const last = Number((await pool.query('SELECT COALESCE(max(id), 0) AS id FROM job_notices WHERE user_id = $1', [userId])).rows[0].id);
+    if (after === null) return { last, notices: [] };
+    const { rows } = await pool.query(
+        `SELECT id, job_id, event, title, message, created_at FROM job_notices WHERE user_id = $1 AND id > $2 AND id <= $3 ORDER BY id DESC LIMIT 50`, [userId, after, last]);
+    return { last, notices: rows.reverse().map(r => ({ notice: Number(r.id), id: r.job_id, event: r.event, title: r.title, message: r.message, at: r.created_at })) };
+}
+
 /** Tells some users about a job: open pages and the app at once, and by web push. */
 async function notify(userIds, event, job, message, { except = null } = {}) {
     for (const userId of new Set(userIds)) {
         if (!userId || userId === except) continue;
-        const text = JSON.stringify({ type: 'notification-job', data: { event, id: job.id, title: job.title, message, priority: job.priority, assignedAt: new Date().toISOString() } });
+        let notice = null;
+        try {
+            const { rows } = await pool.query('INSERT INTO job_notices (user_id, job_id, event, title, message) VALUES ($1, $2, $3, $4, $5) RETURNING id', [userId, job.id, event, job.title, message]);
+            notice = Number(rows[0].id);
+        } catch (err) {
+            console.error('[JOBS] The notice could not be stored:', err.message);
+        }
+        const text = JSON.stringify({ type: 'notification-job', data: { notice, event, id: job.id, title: job.title, message, priority: job.priority, assignedAt: new Date().toISOString() } });
         for (const c of global.wss?.clients ?? []) {
             if (c.readyState === 1 && c.session?.id === userId && c.session.expiresAt > Date.now()) c.send(text);
         }
@@ -168,5 +184,5 @@ async function notify(userIds, event, job, message, { except = null } = {}) {
 
 module.exports = {
     OPEN, MAX_FILES, list, get, create, update, setStatus, askDelay, answerDelay,
-    listFiles, addFile, getFile, deleteFile, superAdminIds, notify
+    listFiles, addFile, getFile, deleteFile, superAdminIds, notify, noticesAfter
 };

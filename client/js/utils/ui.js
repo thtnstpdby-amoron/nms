@@ -297,7 +297,7 @@ function toastContainer(position = 'bottom-right') {
     return el;
 }
 
-export function toast({ title = '', message = '', tone = 'info', timeout = 5000, iconHtml = '', position = 'bottom-right' } = {}) {
+export function toast({ title = '', message = '', tone = 'info', timeout = 5000, iconHtml = '', position = 'bottom-right', onClick = null } = {}) {
     const ic = iconHtml || icon({ success: 'checkCircle', danger: 'alertCircle', warning: 'alert', info: 'info' }[tone] ?? 'info', { size: 18 });
     const el = document.createElement('div');
     el.className = `toast tone-${tone}`;
@@ -313,7 +313,8 @@ export function toast({ title = '', message = '', tone = 'info', timeout = 5000,
         el.classList.add('is-leaving');
         setTimeout(() => el.remove(), 200);
     };
-    el.querySelector('.toast-close').onclick = remove;
+    el.querySelector('.toast-close').onclick = (e) => { e.stopPropagation(); remove(); };
+    if (onClick) { el.style.cursor = 'pointer'; el.onclick = () => { remove(); onClick(); }; }
     toastContainer(position).appendChild(el);
     if (timeout) setTimeout(remove, timeout);
     return remove;
