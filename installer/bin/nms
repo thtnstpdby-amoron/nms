@@ -406,6 +406,8 @@ fetch_releases() {
     return "$status"
 }
 
+# Whoever reads this has to read all of it: a reader that stops early (awk exit,
+# head -1) breaks the pipe, and with pipefail that is a failed update.
 parse_releases() {
     node -e '
 const fs = require("fs");
@@ -523,7 +525,7 @@ get_latest_stable_release() {
 
     printf '%s' "$releases" |
         parse_releases |
-        awk -F '\t' '$2 == "false" { print $1; exit }'
+        awk -F '\t' '$2 == "false" && !found { print $1; found = 1 }'
 }
 
 cmd_update_check() {
@@ -1013,7 +1015,7 @@ web_update_run() {
         fi
 
         RELEASES=$(get_releases "")
-        url=$(printf '%s' "$RELEASES" | parse_releases | awk -F '\t' -v tag="$tag" '$1 == tag && $2 == "false" { print $3; exit }')
+        url=$(printf '%s' "$RELEASES" | parse_releases | awk -F '\t' -v tag="$tag" '$1 == tag && $2 == "false" && !found { print $3; found = 1 }')
         if [[ "${url,,}" != "https://api.github.com/repos/${repo,,}/"* ]]; then
             echo "${tag} is not an official release of ${repo}." >&2
             exit 1

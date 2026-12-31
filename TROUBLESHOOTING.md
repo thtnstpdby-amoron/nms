@@ -121,5 +121,6 @@ message in nearly every code path touched or added this round.
 
 - "Updating from here is not turned on": run `nms web-update on` on the server, as root.
 - "The update service of the server did not react": run `systemctl status nms-update.path`, then `nms web-update on` again.
+- `Error: write EPIPE` in the last lines (v2.3.4 to v2.3.6): the updater itself has this fault. Run `nms update` in the terminal of the server once and choose the newest version. After that, updating from the page works.
 - "GitHub does not answer": the server needs internet access to `api.github.com`.
 - "The old version runs again": the new version did not start. The page shows the last lines; all of it is in `/var/lib/nms-update/update.log`.
