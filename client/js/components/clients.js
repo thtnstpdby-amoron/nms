@@ -1,6 +1,8 @@
 // Clients: what the client pages, the map and the jobs share.
 
 import { api } from '../utils/api.js';
+import { store } from '../core/store.js';
+import { isSuperAdmin } from '../utils/roles.js';
 import { esc, icon, openDialog, toast, fmtRelative, RX_WEAK_DBM, RX_WARN_DBM } from '../utils/ui.js';
 import { INSTALLATION_STATUS, SERVICE_STATUS } from './ftth/ftthAssetModel.js';
 import { createLocationPicker } from './locationPicker.js';
@@ -106,6 +108,10 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
                     ${field('odpId', 'ODP', '<div class="flex-row gap-2"><select class="input-field grow" id="cf-odpId" data-f="odpId"></select><button type="button" class="btn" data-role="odp-map">Map…</button></div>')}
                     ${select('odpPort', 'ODP port', '')}
                     ${select('onuIndex', 'Device', '', 'span-2')}`)}
+                ${isSuperAdmin(store.currentUser) ? part('PPPoE login', `
+                    ${input('pppoeLogin', 'Username', { max: 64 })}
+                    ${field('pppoePassword', 'Password', `<input class="input-field" id="cf-pppoePassword" data-f="pppoePassword" type="password" maxlength="64" placeholder="${c.pppoePasswordSet ? 'Saved. Empty = keep it' : ''}" autocomplete="new-password">`)}
+                    <span class="field-hint span-2">Given to a ZTE ONU when it is registered from an installation job. This does not change an ONU that is registered already.</span>`) : ''}
                 <fieldset class="form-part"><legend>Place on the map</legend><div data-role="picker"></div><span class="field-error" data-error="latitude" hidden></span></fieldset>
             </form>`,
             footer: '<button type="button" class="btn" data-role="cancel">Cancel</button><button type="button" class="btn btn-primary" data-role="ok">Save</button>',

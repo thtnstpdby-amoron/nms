@@ -28,7 +28,7 @@ const ftthSchema = require('../../services/ftthSchema.js');
 const svc = require('../../services/ftthAssetService.js');
 const V = require('../../services/ftthValidation.js');
 const { describeFtthError } = require('../ftthConflicts.js');
-const { canEditCustomers, canManageBilling, canSeeCustomers, inScopeOfAny } = require('../../utils/roles.js');
+const { canEditCustomers, canManageBilling, canSeeCustomers, isSuperAdmin, inScopeOfAny } = require('../../utils/roles.js');
 const { buildLiveSnapshot } = require('../../services/ftthLiveStatus.js');
 // Activity rows are committed together with the change; afterwards they are
 // pushed to open browser sessions like logActivity() does.
@@ -64,6 +64,8 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         if (!canEditCustomers(role)) return res.status(403).json({ error: 'You do not have permission to change client data.' });
         const locked = canManageBilling(role) ? null : V.BILLING_FIELDS.find(k => req.body?.[k] !== undefined);
         if (locked) return res.status(403).json({ error: 'Only administrators change the plan and the payment data.', details: { field: locked } });
+        const network = isSuperAdmin(role) ? null : V.NETWORK_FIELDS.find(k => req.body?.[k] !== undefined);
+        if (network) return res.status(403).json({ error: 'Only SA(HAL) changes the PPPoE login.', details: { field: network } });
         next();
     }
 
@@ -157,6 +159,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
     function shown(session, c) {
         const out = { ...c };
         if (!canManageBilling(session.role)) delete out.billingNotes;
+        if (!isSuperAdmin(session.role)) { delete out.pppoeLogin; delete out.pppoePasswordSet; }
         if (!canSeeCustomers(session.role)) for (const k of ['phone', 'phone2', 'email', 'address', 'servicePlanId', 'dueOn', 'lastPaidOn']) delete out[k];
         return out;
     }

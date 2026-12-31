@@ -7,6 +7,9 @@ import { canAssignJobs, roleLabel } from '../utils/roles.js';
 import { day, fmtDay, loadClients, mountClientPicker } from './clients.js';
 import { esc, icon, emptyState, openDialog, toast } from '../utils/ui.js';
 
+export const JOB_TYPES = {
+    installation: { label: 'New installation', icon: 'onu' }, repair: { label: 'Repair', icon: 'zap' }, other: { label: 'Other work', icon: 'list' }
+};
 const PRIORITY = [['urgent', 'Urgent'], ['normal', 'Normal'], ['low', 'Low']];
 const STATUS = {
     requested: ['info', 'Requested'], assigned: ['info', 'New'], in_progress: ['warning', 'In progress'],
@@ -29,7 +32,7 @@ export function jobRowHtml(j) {
     const team = j.members.map(m => m.username).join(', ');
     return `<a class="job-row" href="#/job?id=${j.id}">
         <span class="grow"><strong>${esc(j.title)}</strong> ${jobBadges(j)}
-            <span class="text-xs text-muted" style="display:block">${esc([j.customer, team ? `Team: ${team}` : `Asked by ${j.creator}`, j.dueOn && `Deadline ${fmtDay(j.dueOn)}`].filter(Boolean).join(' · '))}</span></span>
+            <span class="text-xs text-muted" style="display:block">${esc([JOB_TYPES[j.type]?.label, j.customer, team ? `Team: ${team}` : `Asked by ${j.creator}`, j.dueOn && `Deadline ${fmtDay(j.dueOn)}`].filter(Boolean).join(' · '))}</span></span>
         ${icon('chevronRight', { size: 14, cls: 'text-tertiary' })}</a>`;
 }
 
@@ -79,6 +82,7 @@ export async function openJobForm(job = {}) {
             description: assign ? '' : 'A SA(HAL) reads your request and decides who does it.',
             body: `<div class="form-stack stack">
                 ${field('Client', '<div data-role="client"></div>')}
+                ${field('Kind of job', `<select class="input-field w-fill" data-f="type" aria-label="Kind of job">${Object.entries(JOB_TYPES).map(([v, t]) => `<option value="${v}" ${v === (job.type ?? 'repair') ? 'selected' : ''}>${t.label}</option>`).join('')}</select><span class="field-hint" data-role="type-hint" hidden>The team can set the client’s place on the map and register the ONU. Give the client a plan and a PPPoE login first.</span>`)}
                 ${field('Title', `<input class="input-field w-fill" data-f="title" maxlength="120" aria-label="Title" placeholder="For example: no signal" value="${esc(job.title ?? '')}">`)}
                 ${field('What to do', `<textarea class="input-field w-fill" rows="4" data-f="description" aria-label="What to do" maxlength="2000">${esc(job.description ?? '')}</textarea>`)}
                 <div class="form-grid">
@@ -92,11 +96,18 @@ export async function openJobForm(job = {}) {
         });
         const f = (name) => dlg.body.querySelector(`[data-f="${name}"]`);
         const ok = dlg.footer.querySelector('[data-role="ok"]'), error = dlg.body.querySelector('.form-error');
+        const typed = () => {
+            const install = f('type').value === 'installation';
+            dlg.body.querySelector('[data-role="type-hint"]').hidden = !install;
+            if (install && !f('title').value.trim()) f('title').value = 'New installation';
+        };
+        f('type').onchange = typed;
+        typed();
         const picker = mountClientPicker(dlg.body.querySelector('[data-role="client"]'), { clients, value: job.customerId ?? null });
         dlg.footer.querySelector('[data-role="cancel"]').onclick = () => dlg.close(false);
         ok.onclick = async () => {
             error.textContent = '';
-            const body = Object.fromEntries(['title', 'description', 'priority', 'dueOn'].map(k => [k, f(k).value.trim()]));
+            const body = Object.fromEntries(['type', 'title', 'description', 'priority', 'dueOn'].map(k => [k, f(k).value.trim()]));
             const client = picker.value();
             // The client of an old job may be deleted: then the job keeps the name.
             if (client || !job.id || job.customerId) body.customerId = client?.id ?? null;

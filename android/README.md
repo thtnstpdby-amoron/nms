@@ -62,6 +62,7 @@ Every page is native; the app contains no web pages.
 | `OltScreens.kt`, `OnuScreens.kt`, `ZteScreens.kt` | OLTs, ONUs, and changes to a ZTE OLT |
 | `Clients.kt` | Clients, plans, payments |
 | `WorkScreens.kt`, `PhotoProvider.kt` | Problems, jobs, photos of a job |
+| `InstallScreens.kt` | New installations (place, register the ONU), work history of a client, registration profiles |
 | `MapScreens.kt`, `MapView.kt`, `Sheet.kt` | FTTH map, its drawer, the place picker |
 | `PlaceScreens.kt` | OTB, ODPD, ODC, ODP, closures, poles, topology of all OLTs, CSV. KMZ files are imported on the web page only |
 | `OdpScreens.kt` | Which client is on which ODP: choose the ODP on the map, tick clients for an ODP, areas |

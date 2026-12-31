@@ -12,6 +12,9 @@
 //   POST  /api/jobs/:id/status               { status, report }
 //   POST  /api/jobs/:id/delay                { to, reason }                team
 //   POST  /api/jobs/:id/delay/answer         { accept }                    SA(HAL)
+//   POST  /api/jobs/:id/location             { latitude, longitude }       team of an open installation
+//   POST  /api/jobs/:id/onu/search           ONUs that wait on the OLT     team of an open installation
+//   POST  /api/jobs/:id/onu                  { serial }: registers it      team of an open installation
 //   POST  /api/jobs/:id/files                a photo as the request body   team
 //   GET, DELETE /api/jobs/:id/files/:fileId
 'use strict';
@@ -21,8 +24,11 @@ const { requireApiAuth } = require('../authMiddleware.js');
 const { canSeeJobs, canAssignJobs, canRequestJobs, JOB_WORKERS } = require('../../utils/roles.js');
 const authService = require('../../services/authService.js');
 const jobs = require('../../services/jobService.js');
-const { logActivity } = require('../../services/activityLogger.js');
+const assets = require('../../services/ftthAssetService.js');
+const { parseCustomer } = require('../../services/ftthValidation.js');
+const { logActivity, broadcastActivity } = require('../../services/activityLogger.js');
 
+const TYPES = ['installation', 'repair', 'other'];
 const PRIORITIES = ['low', 'normal', 'urgent'];
 const MAX_TEAM = 20;
 const MAX_PHOTO = '4mb';
@@ -37,7 +43,7 @@ function imageType(b) {
     return null;
 }
 
-function createJobsRouter({ customers }) {
+function createJobsRouter({ customers, installations, oltExists }) {
     const router = express.Router();
     const allow = (rule, error) => (req, res, next) => rule(req.session.role) ? next() : res.status(403).json({ error });
     router.use(requireApiAuth, allow(canSeeJobs, 'Your role does not work with jobs.'));
@@ -68,6 +74,8 @@ function createJobsRouter({ customers }) {
         if (description && description.length > 2000) return { error: 'The description can have at most 2000 characters.', field: 'description' };
         const priority = text('priority') ?? 'normal';
         if (!PRIORITIES.includes(priority)) return { error: 'Choose a priority.', field: 'priority' };
+        const type = text('type') ?? 'repair';
+        if (!TYPES.includes(type)) return { error: 'Choose what kind of job it is.', field: 'type' };
         const dueOn = text('dueOn');
         if (dueOn && !isDay(dueOn)) return { error: 'The deadline is not a date.', field: 'dueOn' };
         const customerId = b.customerId === undefined ? old?.customerId ?? null : b.customerId === null || b.customerId === '' ? null : Number(b.customerId);
@@ -78,7 +86,7 @@ function createJobsRouter({ customers }) {
             customerName = row.name;
         } else if (old?.customer && b.customerId === undefined) customerName = old.customer;    // the client was deleted
         else return { error: 'Choose the client.', field: 'customerId' };
-        return { values: { title, description, priority, dueOn, customerId, customerName } };
+        return { values: { type, title, description, priority, dueOn, customerId, customerName } };
     }
 
     async function readTeam(req, old = null) {
@@ -154,7 +162,8 @@ function createJobsRouter({ customers }) {
             const job = await load(req, res);
             if (!job) return;
             const client = job.customerId ? await customers.detail(job.customerId, req.session, { anyArea: true }) : null;
-            res.json({ job: shown(req.session, job), client, files: await jobs.listFiles(job.id) });
+            const installation = client && job.type === 'installation' ? await installations.status(job.customerId) : null;
+            res.json({ job: shown(req.session, job), client, installation, files: await jobs.listFiles(job.id) });
         } catch (err) { failed(res, err, 'Failed to load the job.'); }
     });
 
@@ -198,7 +207,7 @@ function createJobsRouter({ customers }) {
             const step = Object.hasOwn(steps, status) ? steps[status] : null;
             if (!step) return res.status(400).json({ error: 'Unknown job status.' });
             if (!step.ok) return res.status(403).json({ error: 'You cannot do this with this job.' });
-            if (status === 'done' && !report) return res.status(400).json({ error: 'Write a short report: what was wrong and what was done.', field: 'report' });
+            if (status === 'done' && !report) return res.status(400).json({ error: job.type === 'repair' ? 'Write a short report: what was wrong and what was done.' : 'Write a short report: what was done.', field: 'report' });
             if (!await jobs.setStatus(job.id, status, step.from, report)) return stale(res);
 
             const now = await jobs.get(job.id, s);
@@ -237,6 +246,60 @@ function createJobsRouter({ customers }) {
             await answer(req, res, job.id);
             jobs.notify(team(job), accept ? 'delayed' : 'not-delayed', job, accept ? `New deadline: ${job.delay?.to}` : 'The deadline stays as it is');
         } catch (err) { failed(res, err, 'Failed to answer the request.'); }
+    });
+
+    // At the client's place the team of an installation can do two things to the
+    // client: correct the place on the map and register the ONU. Nothing else.
+    async function loadInstallation(req, res) {
+        const job = await load(req, res);
+        if (!job) return null;
+        const no = (status, error) => { res.status(status).json({ error }); return null; };
+        if (!isMember(req.session, job)) return no(403, 'Only the team of this job can do this.');
+        if (job.type !== 'installation') return no(409, 'This works only in an installation job.');
+        if (!jobs.OPEN.includes(job.status)) return no(409, 'This job is closed.');
+        if (!job.customerId) return no(409, 'The client of this job no longer exists.');
+        return job;
+    }
+    const refused = (res, err, message) => (err.status && err.code ? res.status(err.status).json({ error: err.message, code: err.code }) : failed(res, err, message));
+
+    router.post('/:id/location', async (req, res) => {
+        try {
+            const job = await loadInstallation(req, res);
+            if (!job) return;
+            const { latitude, longitude } = req.body ?? {};
+            const at = parseCustomer({ latitude, longitude }, { partial: true });
+            if (!at.ok || at.value.latitude == null) return res.status(400).json({ error: at.error ?? 'Choose the place on the map.' });
+            const { logged } = await assets.updateCustomer(job.customerId, { latitude: at.value.latitude, longitude: at.value.longitude }, { oltExists, session: req.session });
+            broadcastActivity(logged);
+            res.json({ ok: true });
+        } catch (err) { refused(res, err, 'Failed to save the place.'); }
+    });
+
+    router.post('/:id/onu/search', async (req, res) => {
+        try {
+            const job = await loadInstallation(req, res);
+            if (job) res.json({ onus: await installations.search(job.customerId) });
+        } catch (err) { refused(res, err, 'Failed to look for the ONU.'); }
+    });
+
+    router.post('/:id/onu', async (req, res) => {
+        let job = null;
+        const serial = String(req.body?.serial ?? '').trim().toUpperCase();
+        try {
+            job = await loadInstallation(req, res);
+            if (!job) return;
+            if (!/^[A-Z0-9]{8,16}$/.test(serial)) return res.status(400).json({ error: 'Choose the ONU.' });
+            const done = await installations.register(job, serial, req.session);
+            await log(req, 'REGISTER_ONU', job, { serial, olt: done.oltName, onuIndex: done.onuIndex, linked: done.linked });
+            res.json({ ok: true, serial, linked: done.linked, manualLogin: done.manualLogin });
+            jobs.notify(await jobs.superAdminIds(), 'registered', job, `${req.session.username} registered ONU ${serial}. Save ${done.oltName} to flash`);
+        } catch (err) {
+            if (err.reason) {
+                await logActivity({ category: 'JOB', action: 'REGISTER_ONU', status: 'FAILED', actorId: req.session.id, actorUsername: req.session.username, actorRole: req.session.role, targetType: 'job', targetId: String(job.id), detail: { serial, client: job.customer, reason: err.reason }, ipAddress: req.ip });
+                jobs.notify(await jobs.superAdminIds(), 'not-registered', job, `ONU ${serial} could not be registered`);
+            }
+            refused(res, err, 'Failed to register the ONU.');
+        }
     });
 
     const photo = express.raw({ type: () => true, limit: MAX_PHOTO });

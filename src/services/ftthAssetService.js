@@ -364,7 +364,7 @@ async function updateOdpWithOdc(oltId, odpId, updates, { oltExists, sees }) {
 /* ------------------------------------------------------------------ customers */
 
 const CUSTOMER_COLS = ['customer_code', 'name', 'phone', 'address', 'latitude', 'longitude', 'service_package', 'odp_id', 'odp_port',
-    'onu_index', 'installation_status', 'service_status', 'installed_on', 'technician_notes', 'phone2', 'email', 'service_plan_id', 'due_on', 'last_paid_on', 'billing_notes'];
+    'onu_index', 'installation_status', 'service_status', 'installed_on', 'technician_notes', 'phone2', 'email', 'service_plan_id', 'due_on', 'last_paid_on', 'billing_notes', 'pppoe_login'];
 
 const DATE_COLS = ['installed_on', 'due_on', 'last_paid_on'];
 
@@ -392,6 +392,7 @@ function customerOut(r) {
         installedOn: isoDate(r.installed_on), technicianNotes: r.technician_notes,
         phone2: r.phone2, email: r.email, areaName: r.area_name ?? null,
         servicePlanId: r.service_plan_id, dueOn: isoDate(r.due_on), lastPaidOn: isoDate(r.last_paid_on), billingNotes: r.billing_notes,
+        pppoeLogin: r.pppoe_login, pppoePasswordSet: !!r.pppoe_secret,
         createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
     };
 }
@@ -523,7 +524,7 @@ async function updateCustomer(id, values, { oltExists, session, sees, serialFor 
                 : 'EDIT_CUSTOMER';
             await tx.audit({
                 session, action, targetType: 'customer', targetId: id,
-                detail: { oltId: before.olt_id, code: after.customer_code, changes: diff(before, after, CUSTOMER_COLS), onuSerialSnapshot: after.onu_serial_snapshot },
+                detail: { oltId: before.olt_id, code: after.customer_code, changes: { ...diff(before, after, CUSTOMER_COLS), ...(has(change, 'pppoe_secret') ? { pppoePassword: 'changed' } : {}) }, onuSerialSnapshot: after.onu_serial_snapshot },
             });
             return getCustomer(id, db);
         });

@@ -310,6 +310,51 @@ class ScreensTest {
         assertTrue(texts(app).any { it.startsWith("Report: what was wrong") })
     }
 
+    @Test fun theTeamRegistersTheOnuOfAnInstallation() {
+        val app = start(Roles.TECHNICIAN)
+        app.push(JobScreen(app, 1, "Fix fibre"))
+        fun give(i: String, j: JSONObject = job()) = app.top!!.give("data", JSONObject().put("job", j.put("type", "installation")).put("client", JSONObject(budi)).put("installation", JSONObject(i)).put("files", org.json.JSONArray()))
+        give("""{"automatic":false,"hasDevice":false,"missing":["plan","pppoe"]}""")
+        assertTrue(texts(app).toString(), texts(app).any { it.contains("no service plan") } && "Register ONU" !in texts(app) && "Set the client's place" in texts(app))
+        give("""{"automatic":true,"hasDevice":false,"missing":[]}""")
+        assertTrue(texts(app).toString(), texts(app).any { it.contains("by itself") } && "Register ONU" !in texts(app))
+        give("""{"automatic":false,"hasDevice":false,"missing":[]}""", job().put("canWork", false).put("canManage", true))
+        assertFalse("only the team", "Register ONU" in texts(app) || "Set the client's place" in texts(app))
+        give("""{"automatic":false,"hasDevice":false,"missing":[]}""")
+        tap(app, "Finish")
+        assertTrue(texts(app).any { it.startsWith("Report: what was done") })
+        app.back()
+        tap(app, "Register ONU")
+        app.top!!.give("found", listOf(JSONObject("""{"serial":"ZTEGC1","vendor":"ZTE","likely":true}"""), JSONObject("""{"serial":"HWTC2","vendor":"Huawei","likely":false}""")))
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("ZTEGC1", "ZTE · On the line of this ODP", "HWTC2", "Huawei", "Search again")))
+        app.back()
+        give("""{"automatic":false,"hasDevice":true,"missing":[]}""", job().put("onu", JSONObject("""{"serial":"ZTEGC1","by":"user"}""")))
+        assertTrue(texts(app).toString(), texts(app).any { it.startsWith("ONU ZTEGC1 was registered by user.") } && "Register ONU" !in texts(app))
+    }
+
+    @Test fun theClientPageShowsWhatWasDone() {
+        val app = start(Roles.ADMIN)
+        app.push(ClientScreen(app, 7, "Budi"))
+        app.top!!.give("data", JSONObject().put("customer", JSONObject(budi)).put("canEdit", true).put("canBill", true))
+        fun w(id: Int, type: String, title: String) = JSONObject("""{"id":$id,"type":"$type","title":"$title","description":null,"report":"Report $id","team":["joko"],"files":[],"onu":null,"finishedAt":"2026-12-30T10:00:00.000Z"}""")
+        app.top!!.give("work", listOf(w(1, "installation", "New line"), w(2, "repair", "Bad plug")))
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Work history", "New line", "Report 1", "Bad plug", "Report 2")) && texts(app).any { it.startsWith("New installation · ") && it.endsWith("joko") })
+    }
+
+    @Test fun onlySuperAdminSeesRegistrationProfiles() {
+        for (role in listOf(Roles.SUPER_ADMIN, Roles.ADMIN)) {
+            val app = start(role)
+            app.push(PlansScreen(app))
+            app.top!!.give("plans", JSONObject("""{"currency":"IDR","plans":[{"id":1,"name":"Home 20","price":1,"active":true,"clientCount":0}]}"""))
+            app.top!!.give("profiles", listOf(JSONObject("""{"id":4,"name":"Way A","tcontProfile":"UP","downProfile":"DOWN","vlan":255}""")))
+            val sa = role == Roles.SUPER_ADMIN
+            assertEquals(sa, "Registration profiles" in texts(app))
+            assertEquals(sa, "UP · DOWN · VLAN 255" in texts(app))
+            tap(app, "Home 20")
+            assertEquals(sa, texts(app).any { it.startsWith("Registration profile (ZTE OLT)") })
+        }
+    }
+
     @Test fun superAdminAnswersRequestsAndDelays() {
         val app = start(Roles.SUPER_ADMIN)
         app.push(JobScreen(app, 1, "Fix fibre"))

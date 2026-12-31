@@ -21,10 +21,11 @@ const SELECT = `
       FROM jobs j LEFT JOIN users c ON c.id = j.created_by LEFT JOIN ftth_customers k ON k.id = j.customer_id`;
 
 const toJob = (r) => ({
-    id: r.id, title: r.title, description: r.description, priority: r.priority, status: r.status, dueOn: r.due,
+    id: r.id, type: r.type, title: r.title, description: r.description, priority: r.priority, status: r.status, dueOn: r.due,
     customerId: r.customer_id, customer: r.customer, members: r.members,
     assignedAt: r.my_assigned_at, createdBy: r.created_by, creator: r.creator, createdAt: r.created_at,
     startedAt: r.started_at, finishedAt: r.finished_at, report: r.result_note, fileCount: r.file_count,
+    onu: r.onu_serial ? { serial: r.onu_serial, at: r.onu_registered_at, by: r.onu_registered_by } : null,
     delay: r.delay_day ? { to: r.delay_day, reason: r.delay_reason, by: r.delay_name } : null
 });
 
@@ -73,9 +74,9 @@ async function setMembers(db, jobId, members) {
 function create(j, creator, members) {
     return inTransaction(async (db) => {
         const { rows } = await db.query(
-            `INSERT INTO jobs (title, description, priority, due_on, customer_id, customer_name, status, created_by, created_name)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-            [j.title, j.description, j.priority, j.dueOn, j.customerId, j.customerName, members ? 'assigned' : 'requested', creator.id, creator.username]);
+            `INSERT INTO jobs (title, description, priority, due_on, customer_id, customer_name, status, created_by, created_name, type)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+            [j.title, j.description, j.priority, j.dueOn, j.customerId, j.customerName, members ? 'assigned' : 'requested', creator.id, creator.username, j.type]);
         if (members) await setMembers(db, rows[0].id, members);
         return rows[0].id;
     });
@@ -85,11 +86,11 @@ function create(j, creator, members) {
 function update(id, j, members) {
     return inTransaction(async (db) => {
         const { rowCount } = await db.query(
-            `UPDATE jobs SET title = $2, description = $3, priority = $4, due_on = $5, customer_id = $6, customer_name = $7,
+            `UPDATE jobs SET title = $2, description = $3, priority = $4, due_on = $5, customer_id = $6, customer_name = $7, type = $8,
                     status = CASE WHEN status = 'requested' THEN 'assigned' ELSE status END,
                     delay_to = CASE WHEN due_on IS DISTINCT FROM $5::date THEN NULL ELSE delay_to END, updated_at = now()
               WHERE id = $1 AND status IN ('requested', 'assigned', 'in_progress')`,
-            [id, j.title, j.description, j.priority, j.dueOn, j.customerId, j.customerName]);
+            [id, j.title, j.description, j.priority, j.dueOn, j.customerId, j.customerName, j.type]);
         if (rowCount) await setMembers(db, id, members);
         return rowCount > 0;
     });
@@ -139,6 +140,25 @@ function addFile(jobId, user, { mime, data }) {
     });
 }
 
+/** The finished work at one client, newest first, with the reports and the photos. */
+async function workOf(customerId) {
+    const { rows } = await pool.query(
+        `SELECT j.id, j.type, j.title, j.description, j.result_note, j.onu_serial, j.onu_registered_by, j.started_at, j.finished_at,
+                COALESCE((SELECT json_agg(COALESCE(u.username, m.username) ORDER BY m.username) FROM job_members m LEFT JOIN users u ON u.id = m.user_id WHERE m.job_id = j.id), '[]') AS team,
+                COALESCE((SELECT json_agg(json_build_object('id', f.id, 'uploader', f.uploaded_name, 'createdAt', f.created_at) ORDER BY f.id) FROM job_files f WHERE f.job_id = j.id), '[]') AS files
+           FROM jobs j WHERE j.customer_id = $1 AND j.status = 'done' ORDER BY j.finished_at DESC, j.id DESC LIMIT 200`, [customerId]);
+    return rows.map(r => ({
+        id: r.id, type: r.type, title: r.title, description: r.description, report: r.result_note, team: r.team, files: r.files,
+        onu: r.onu_serial ? { serial: r.onu_serial, by: r.onu_registered_by } : null, startedAt: r.started_at, finishedAt: r.finished_at
+    }));
+}
+
+async function workFile(customerId, jobId, fileId) {
+    const { rows } = await pool.query(
+        `SELECT f.mime, f.data FROM job_files f JOIN jobs j ON j.id = f.job_id WHERE f.id = $3 AND j.id = $2 AND j.customer_id = $1 AND j.status = 'done'`, [customerId, jobId, fileId]);
+    return rows[0] ?? null;
+}
+
 async function getFile(jobId, fileId) {
     const { rows } = await pool.query('SELECT mime, data, uploaded_by FROM job_files WHERE id = $2 AND job_id = $1', [jobId, fileId]);
     return rows[0] ?? null;
@@ -184,5 +204,5 @@ async function notify(userIds, event, job, message, { except = null } = {}) {
 
 module.exports = {
     OPEN, MAX_FILES, list, get, create, update, setStatus, askDelay, answerDelay,
-    listFiles, addFile, getFile, deleteFile, superAdminIds, notify, noticesAfter
+    listFiles, addFile, getFile, deleteFile, workOf, workFile, superAdminIds, notify, noticesAfter
 };

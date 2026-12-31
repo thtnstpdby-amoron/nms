@@ -2,8 +2,9 @@
 
 import { store } from '../core/store.js';
 import { api } from '../utils/api.js';
-import { canManagePlans } from '../utils/roles.js';
+import { canManagePlans, isSuperAdmin } from '../utils/roles.js';
 import { loadClients } from '../components/clients.js';
+import { mountRegistrationProfiles } from '../components/registrationProfiles.js';
 import { openFormWindow } from '../components/windows.js';
 import { money, planSpeed } from '../components/servicePlans.js';
 import {
@@ -17,7 +18,8 @@ export function renderServicePlansPage({ appView }) {
     }
 
     let alive = true;
-    let plans = null, currency = 'IDR', clients = null, error = '';
+    let plans = null, currency = 'IDR', clients = null, profiles = [], error = '';
+    const owner = isSuperAdmin(store.currentUser);
 
     appView.innerHTML = `
         <div class="page">
@@ -36,6 +38,7 @@ export function renderServicePlansPage({ appView }) {
                     <tbody id="plan-rows"></tbody>
                 </table></div>
             </section>
+            <div id="plan-profiles"></div>
         </div>`;
     const $ = (id) => appView.querySelector(`#${id}`);
 
@@ -55,7 +58,7 @@ export function renderServicePlansPage({ appView }) {
             : !plans.length ? `<tr class="empty-state"><td colspan="6">${emptyState({ iconName: 'tag', title: 'No plans yet', desc: 'Add your first plan, for example “Home 20” with its speed and monthly price. Then select clients on the Clients page and set their plan.' })}</td></tr>`
             : plans.map(p => `
                 <tr class="data-row" data-id="${p.id}">
-                    <td><strong>${esc(p.name)}</strong>${p.description ? `<div class="text-xs text-muted">${esc(p.description)}</div>` : ''}</td>
+                    <td><strong>${esc(p.name)}</strong>${p.description ? `<div class="text-xs text-muted">${esc(p.description)}</div>` : ''}${owner ? `<div class="text-xs ${p.registrationProfileId ? 'text-muted' : 'text-warning'}">${p.registrationProfileId ? `Registration: ${esc(profiles.find(x => x.id === p.registrationProfileId)?.name ?? '…')}` : 'No registration profile'}</div>` : ''}</td>
                     <td>${esc(planSpeed(p) || '—')}</td>
                     <td class="align-right td-num">${esc(money(p.price, currency))}</td>
                     <td class="align-right td-num">${fmtNumber(p.clientCount)}</td>
@@ -84,10 +87,12 @@ export function renderServicePlansPage({ appView }) {
                 { id: 'downloadMbps', label: 'Download speed in Mbps (optional)', value: plan?.downloadMbps ?? '' },
                 { id: 'uploadMbps', label: 'Upload speed in Mbps (optional)', value: plan?.uploadMbps ?? '' },
                 { id: 'description', label: 'Description (optional)', value: plan?.description ?? '' },
+                ...(owner ? [{ id: 'registrationProfileId', label: 'Registration profile (ZTE OLT)', type: 'select', value: String(plan?.registrationProfileId ?? ''), options: [{ value: '', label: 'None' }, ...profiles.map(x => ({ value: String(x.id), label: x.name }))] }] : []),
                 { id: 'active', label: 'Offered to new customers', type: 'checkbox', value: plan ? plan.active : true }
             ],
             saveText: 'Save',
             onSave: async (v) => {
+                if (owner) v.registrationProfileId = Number(v.registrationProfileId) || null;
                 if (plan && plan.clientCount && Number(v.price) !== plan.price && !await confirmDialog({
                     title: 'Change the price?', message: `${plan.clientCount} client${plan.clientCount === 1 ? ' has' : 's have'} this plan. The new price applies to all of them.`, confirmLabel: 'Change price' })) return false;
                 try {
@@ -114,5 +119,6 @@ export function renderServicePlansPage({ appView }) {
     });
     render();
     load();
-    return () => { alive = false; };
+    const unmount = owner ? mountRegistrationProfiles($('plan-profiles'), { onChange: (list) => { profiles = list; renderPlans(); } }) : null;
+    return () => { alive = false; unmount?.(); };
 }

@@ -10,6 +10,7 @@ import {
 } from '../components/clients.js';
 import { assignClientOdp, saveOdp } from '../components/odpPicker.js';
 import { mountOpticalHistory } from '../components/onuHistoryPanels.js';
+import { workHistoryHtml } from '../components/workHistory.js';
 import { openJobForm, jobRowHtml } from '../components/jobForm.js';
 import { money, planSpeed } from '../components/servicePlans.js';
 import { INSTALLATION_STATUS } from '../components/ftth/ftthAssetModel.js';
@@ -18,15 +19,15 @@ import { icon, esc, pageHeader, emptyState, confirmDialog, toast, fmtDateTime } 
 export function renderClientPage({ appView }) {
     const id = Number(new URLSearchParams(window.location.hash.split('?')[1]).get('id'));
     const user = store.currentUser;
-    let alive = true, data = null, jobs = null, history = null;
+    let alive = true, data = null, jobs = null, work = null, showWork = 'all', history = null;
     appView.innerHTML = '<div class="page" id="client"><div class="loading-block"><span class="spinner"></span>Loading…</div></div>';
     const page = appView.querySelector('#client');
 
     async function load() {
         try {
-            const [d, j] = await Promise.all([api(`/api/customers/${id}`), canSeeJobs(user) ? api(`/api/jobs?customer=${id}`).catch(() => null) : null]);
+            const [d, w, j] = await Promise.all([api(`/api/customers/${id}`), api(`/api/customers/${id}/work`).catch(() => null), canSeeJobs(user) ? api(`/api/jobs?customer=${id}`).catch(() => null) : null]);
             if (!alive) return;
-            data = d; jobs = j?.jobs ?? null;
+            data = d; work = w?.work ?? work; jobs = j?.jobs.filter(x => x.status !== 'done') ?? null;
             render();
         } catch (err) {
             if (alive && !data) page.innerHTML = `${pageHeader({ title: 'Client' })}<div class="card">${emptyState({ iconName: 'alertCircle', title: err.status === 404 ? 'This client does not exist' : 'Could not load', desc: esc(err.message), actions: '<a class="btn btn-primary" href="#/clients">All clients</a>' })}</div>`;
@@ -76,11 +77,12 @@ export function renderClientPage({ appView }) {
                     ['Area', text(c.area)], ['ODP', c.odp && `${esc(c.odp)}${c.odpPort ? ` · port ${c.odpPort}` : ''}${c.way?.odpLatitude != null ? ` · <a href="${directionsHref(c.way.odpLatitude, c.way.odpLongitude)}" target="_blank" rel="noopener noreferrer">Directions</a>` : ''}`],
                     ['ODC', text(c.way?.odc)], ['OTB', text(c.way?.otb)],
                     c.network && ['OLT', c.network.oltName && `<a href="#/olt-details?id=${encodeURIComponent(c.network.oltId)}">${esc(c.network.oltName)}</a>${c.network.pon ? ` · PON ${esc(c.network.pon)}` : ''}`],
-                    ['PPPoE account', text(c.pppoeUsername)], c.router && ['Router', esc(c.router)]
+                    ['PPPoE account', text(c.pppoeUsername ?? c.pppoeLogin)], c.router && ['Router', esc(c.router)]
                 ]), data.canEdit ? `<button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('mapPin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>${c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}` : '')}
             </div>
             <section class="card" id="client-signal" ${d.state === 'none' ? 'hidden' : ''}></section>
-            ${jobs ? `<section class="card"><div class="card-header"><div class="card-header-title">${icon('list')}<h3>Jobs</h3></div></div>${jobs.length ? jobs.map(j => jobRowHtml(j)).join('') : emptyState({ iconName: 'checkCircle', title: 'No jobs for this client' })}</section>` : ''}`;
+            ${jobs ? `<section class="card"><div class="card-header"><div class="card-header-title">${icon('list')}<h3>Jobs</h3></div></div>${jobs.length ? jobs.map(j => jobRowHtml(j)).join('') : emptyState({ iconName: 'checkCircle', title: 'No open jobs for this client' })}</section>` : ''}
+            ${work ? workHistoryHtml(work, id, { show: showWork }) : ''}`;
         if (d.state === 'none') return;
         if (keep && history) page.querySelector('#client-signal').replaceWith(keep);
         else {
@@ -92,6 +94,8 @@ export function renderClientPage({ appView }) {
     }
 
     page.addEventListener('click', async (e) => {
+        const kind = e.target.closest('[data-work]')?.dataset.work;
+        if (kind) { showWork = kind; page.querySelector('#client-work').outerHTML = workHistoryHtml(work, id, { show: showWork }); return; }
         const act = e.target.closest('[data-act]')?.dataset.act;
         if (!act || !data) return;
         const c = data.customer;
@@ -101,7 +105,7 @@ export function renderClientPage({ appView }) {
             if (!await confirmDialog({ title: `Take ${esc(c.name)} off ${esc(odpLabel(c.odp))}?`, message: 'The port becomes free. The device keeps working; only the record changes.', confirmLabel: 'Take off', tone: 'warning' })) return;
             try { await saveOdp([c.id], null); load(); } catch (err) { toast({ title: 'Not changed', message: err.message, tone: 'danger' }); }
         }
-        else if (act === 'job') { if (await openJobForm({ customerId: id })) load(); }
+        else if (act === 'job') { if (await openJobForm({ customerId: id, ...(c.device.state === 'none' ? { type: 'installation' } : {}) })) load(); }
         else if (['paid', 'plan', 'due'].includes(act)) { if (await changeClients([c], act)) load(); }
         else if (act === 'delete') {
             if (!await confirmDialog({ title: 'Delete client?', message: `<strong>${esc(c.name)}</strong> (${esc(c.code)})`, impacts: ['The contact data, the plan and the payment dates are deleted.', 'The ODP port becomes free. The device itself is not changed.'], tone: 'danger', confirmLabel: 'Delete client' })) return;

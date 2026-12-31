@@ -8,7 +8,7 @@ const assets = require('./ftthAssetService.js');
 const removedOnus = require('../olt/removedOnus.js');
 const { buildLiveSnapshot, deviceState } = require('./ftthLiveStatus.js');
 const { currency } = require('./servicePlanService.js');
-const { hasOltAccess, hasRouterAccess, canManageBilling, inScope, inScopeOfAny } = require('../utils/roles.js');
+const { hasOltAccess, hasRouterAccess, canManageBilling, isSuperAdmin, inScope, inScopeOfAny } = require('../utils/roles.js');
 
 const num = (v) => (v == null ? null : Number(v));
 
@@ -45,6 +45,7 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
             }
         };
         if (canManageBilling(session.role)) out.billingNotes = c.billingNotes;
+        if (isSuperAdmin(session.role)) Object.assign(out, { pppoeLogin: c.pppoeLogin, pppoePasswordSet: c.pppoePasswordSet });
         if (hasOltAccess(session.role)) {
             out.network = { oltId: c.oltId, oltName: oltStore.findOlt(c.oltId)?.name ?? null, onuIndex: c.onuIndex, pon: device?.pon ?? null };
         }

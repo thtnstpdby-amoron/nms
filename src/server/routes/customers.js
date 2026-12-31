@@ -4,6 +4,8 @@
 //   GET  /api/customers/options        ODPs, devices without a client, … for the form
 //   GET  /api/customers/:id            one client: data, plan, device metrics
 //   GET  /api/customers/:id/history    signal history of the device (?range=)
+//   GET  /api/customers/:id/work       finished jobs at this client: reports and photos
+//   GET  /api/customers/:id/work/:jobId/files/:fileId
 //   POST /api/customers/from-devices   a client for every device that has none
 //   POST /api/customers/bulk           { ids, action: plan|due|status|paid, value }
 //   POST /api/customers/odp            { ids, odpId, odpPort? }: on an ODP; odpId null: off it
@@ -15,6 +17,7 @@ const express = require('express');
 const { requireApiAuth } = require('../authMiddleware.js');
 const { canSeeCustomers, canEditCustomers, canManageBilling } = require('../../utils/roles.js');
 const plans = require('../../services/servicePlanService.js');
+const jobs = require('../../services/jobService.js');
 const onuHistory = require('../../services/onuHistoryService.js');
 const { SERVICE_STATUSES } = require('../../services/ftthValidation.js');
 const { logActivity } = require('../../services/activityLogger.js');
@@ -110,6 +113,25 @@ function createCustomersRouter({ customers }) {
             res.set('Cache-Control', 'no-store');
             res.json({ customer, currency: plans.currency(), canEdit: canEditCustomers(req.session.role), canBill: canManageBilling(req.session.role) });
         } catch (err) { failed(res, err, 'Failed to load the client.'); }
+    });
+
+    router.get('/:id/work', async (req, res) => {
+        try {
+            const row = await customers.find(Number(req.params.id), req.session);
+            if (!row) return res.status(404).json({ error: 'Client not found.' });
+            res.json({ work: await jobs.workOf(row.id) });
+        } catch (err) { failed(res, err, 'Failed to load the history of this client.'); }
+    });
+
+    router.get('/:id/work/:jobId/files/:fileId', async (req, res) => {
+        try {
+            const jobId = Number(req.params.jobId), fileId = Number(req.params.fileId);
+            const row = isId(jobId) && isId(fileId) ? await customers.find(Number(req.params.id), req.session) : null;
+            const file = row && await jobs.workFile(row.id, jobId, fileId);
+            if (!file) return res.status(404).json({ error: 'Photo not found.' });
+            res.set({ 'Content-Type': file.mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400' });
+            res.end(file.data);
+        } catch (err) { failed(res, err, 'Failed to load the photo.'); }
     });
 
     router.get('/:id/history', async (req, res) => {

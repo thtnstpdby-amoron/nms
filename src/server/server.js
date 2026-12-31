@@ -25,6 +25,7 @@ const { createBillingRouter } = require('./routes/billing.js');
 const { createCustomersRouter } = require('./routes/customers.js');
 const { createCustomerService } = require('../services/customerService.js');
 const { createJobsRouter } = require('./routes/jobs.js');
+const { createInstallationService } = require('../services/installationService.js');
 const { createProblemsRouter } = require('./routes/problems.js');
 const { hasRouterAccess, hasOltAccess } = require('../utils/roles.js');
 const ftthService = require('../services/ftthService.js');
@@ -123,7 +124,7 @@ app.use('/api/ftth', createFtthRouter({ oltStore, ftthService, getOltConnection 
 const customers = createCustomerService({ oltStore, deviceStore, getOltConnection });
 app.use('/api/customers', createCustomersRouter({ customers }));
 app.use('/api/billing', createBillingRouter());
-app.use('/api/jobs', createJobsRouter({ customers }));
+app.use('/api/jobs', createJobsRouter({ customers, installations: createInstallationService({ oltStore }), oltExists: (id) => !!oltStore.findOlt(id) }));
 app.use('/api/server', serverUpdateRoutes);
 app.use('/api/problems', createProblemsRouter({ oltStore, getOltConnection }));
 

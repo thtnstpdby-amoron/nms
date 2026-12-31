@@ -67,10 +67,10 @@ private fun team(j: JSONObject) = j.optJSONArray("members").map { it.optString("
 fun Screen.jobRow(j: JSONObject): Row {
     val colors = app.ui.colors
     val s = j.optString("status")
-    return Row(j.optString("title"), listOfNotNull(j.str("customer"), team(j).takeIf { it.isNotEmpty() } ?: tr("Asked by %s", j.optString("creator")),
+    return Row(j.optString("title"), listOfNotNull(j.str("type")?.takeIf { it != "repair" }?.let(::jobType), j.str("customer"), team(j).takeIf { it.isNotEmpty() } ?: tr("Asked by %s", j.optString("creator")),
         priorityLabel("urgent").takeIf { (jobOpen(j) || requested(j)) && j.optString("priority") == "urgent" }, tr("Asks for another day").takeIf { waits(j) },
         j.str("dueOn")?.let { if (late(j)) tr("Late: %s", Format.day(it)) else tr("Until %s", Format.day(it)) }).joinToString(" · "),
-        workStatus(s), if (late(j)) colors.danger else colors.job(s), icon = R.drawable.ic_list, pill = true, strong = s == "assigned" || needsAnswer(j)) { app.push(JobScreen(app, j.optLong("id"), j.optString("title"))) }
+        workStatus(s), if (late(j)) colors.danger else colors.job(s), icon = jobTypeIcon(j.optString("type")), pill = true, strong = s == "assigned" || needsAnswer(j)) { app.push(JobScreen(app, j.optLong("id"), j.optString("title"))) }
 }
 
 /** "New job" or "Request a job", for the roles that can. */
@@ -134,7 +134,7 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
     private fun post(path: String, body: JSONObject, done: String? = null) = app.background({ api("POST", "/api/jobs/$id/$path", body) }, onEnd = { refresh() }) { if (done != null) app.toast(done) }
     private fun status(s: String) = post("status", json("status" to s))
 
-    private fun finish() = app.push(FormScreen(app, tr("Finish"), listOf(Field("report", tr("Report: what was wrong, and what was done"), Kind.LINES, required = true, max = 4000)), submit = tr("Send the report"),
+    private fun finish() = app.push(FormScreen(app, tr("Finish"), listOf(Field("report", if (data.value?.optJSONObject("job")?.str("type") in listOf("installation", "other")) tr("Report: what was done") else tr("Report: what was wrong, and what was done"), Kind.LINES, required = true, max = 4000)), submit = tr("Send the report"),
         intro = if (data.value?.optJSONArray("files")?.length() == 0) tr("There are no photos yet. Add them before you finish, if you have some.") else "",
         save = { v -> api("POST", "/api/jobs/$id/status", json("status" to "done", "report" to v["report"])) }))
 
@@ -165,6 +165,8 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
             add(ui.row(*listOfNotNull(ui.button(tr("Finish"), if (s == "assigned") Style.TONAL else Style.PRIMARY, R.drawable.ic_check) { finish() }, if (waits(j)) null else ui.button(tr("Another day"), icon = R.drawable.ic_calendar) { askDelay() }).toTypedArray(), grow = if (waits(j)) setOf(0) else setOf(0, 1), gap = 10), 8)
         }
 
+        if (j.optString("type") == "installation") { heading(tr("Installation")); installation(d, ::add) { refresh() } }
+
         val c = d.optJSONObject("client")
         heading(tr("Client"))
         if (c == null) add(ui.text(j.str("customer")?.let { tr("%s was deleted.", it) } ?: tr("No client"), 14f, colors.muted)) else {
@@ -179,7 +181,7 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
         photos(d, j, works)
         if (j.str("report") != null || !jobOpen(j)) { heading(tr("Report")); add(ui.surface(ui.text(j.str("report") ?: tr("No report"), 15f), 14)) }
         heading(tr("Details"))
-        add(values(tr("Team") to team(j).ifEmpty { null }, tr("From") to j.str("creator"), tr("Created") to Format.time(j.str("createdAt")), tr("Started") to j.str("startedAt")?.let(Format::time), tr("Finished") to j.str("finishedAt")?.let(Format::time)))
+        add(values(tr("Kind of job") to jobType(j.optString("type")), tr("Team") to team(j).ifEmpty { null }, tr("From") to j.str("creator"), tr("Created") to Format.time(j.str("createdAt")), tr("Started") to j.str("startedAt")?.let(Format::time), tr("Finished") to j.str("finishedAt")?.let(Format::time)))
     }
 
     // ---- photos
@@ -208,36 +210,14 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
     }
 
     private fun photo(f: JSONObject, canDelete: Boolean): View {
-        val key = "$id/${f.optLong("id")}"
-        val view = ImageView(app).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(colors.field, 12); clipToOutline = true; contentDescription = tr("Photo from %s", f.optString("uploader")); minimumHeight = ui.dp(104) }
-        val now = PHOTOS.get(key)
-        if (now != null) view.setImageBitmap(now) else app.background({ decode(Api.bytes(session, "/api/jobs/$id/files/${f.optLong("id")}"), 1000) ?: throw ApiException(-1, "") }, onError = { true }) { PHOTOS.put(key, it); view.setImageBitmap(it) }
-        view.setOnClickListener {
-            val big = PHOTOS.get(key) ?: return@setOnClickListener
-            lateinit var dialog: android.app.Dialog
-            dialog = ui.dialog(tr("Photo from %s", f.optString("uploader")), ui.column(ImageView(app).apply { setImageBitmap(big); adjustViewBounds = true }, ui.text(Format.time(f.str("createdAt")), 13f, colors.muted), gap = 8),
-                *listOfNotNull(if (canDelete) ui.button(tr("Delete"), Style.DANGER) { dialog.dismiss(); app.background({ api("DELETE", "/api/jobs/$id/files/${f.optLong("id")}") }, onEnd = { refresh() }) {} } else null, ui.button(tr("Close")) { dialog.dismiss() }).toTypedArray())
-            dialog.show()
-        }
-        return FrameLayout(app).apply { addView(view, FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(104))) }
+        val path = "/api/jobs/$id/files/${f.optLong("id")}"
+        return photoView(path, f, if (canDelete) ({ app.background({ api("DELETE", path) }, onEnd = { refresh() }) {} }) else null)
     }
 
     companion object {
-        private val PHOTOS = object : android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
-
-        /** The picture, at most about `side` pixels: a photo of a phone is far larger than needed. */
-        private fun decode(data: ByteArray, side: Int): Bitmap? {
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, o)
-            o.inJustDecodeBounds = false
-            o.inSampleSize = 1
-            while (maxOf(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= side) o.inSampleSize *= 2
-            return BitmapFactory.decodeByteArray(data, 0, data.size, o)
-        }
-
         /** A JPEG of at most 1600 pixels, turned the right way up. */
         internal fun smaller(data: ByteArray): ByteArray {
-            val picture = decode(data, 1600) ?: throw ApiException(-1, tr("This file is not a picture the phone can read."))
+            val picture = decodePicture(data, 1600) ?: throw ApiException(-1, tr("This file is not a picture the phone can read."))
             val turn = try { when (ExifInterface(ByteArrayInputStream(data)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f } } catch (_: Exception) { 0f }
             val scale = minOf(1f, 1600f / maxOf(picture.width, picture.height))
             val right = Bitmap.createBitmap(picture, 0, 0, picture.width, picture.height, Matrix().apply { postScale(scale, scale); postRotate(turn) }, true)
@@ -256,11 +236,12 @@ fun jobForm(app: MainActivity, job: JSONObject = JSONObject()) {
     val id = job.num("id")?.toLong()
     val approve = requested(job)
     // The client is chosen first: a job is always about a person.
-    if (id == null && job.str("customerId") == null) return app.push(PickClientScreen(app) { c -> jobForm(app, json("customerId" to c.optLong("id"), "customer" to c.optString("name"), "title" to if (troubled(c)) deviceLabel(c.deviceState) else null)) })
+    if (id == null && job.str("customerId") == null) return app.push(PickClientScreen(app) { c -> jobForm(app, json("customerId" to c.optLong("id"), "customer" to c.optString("name"), "type" to if (c.deviceState == "none") "installation" else null, "title" to if (troubled(c)) deviceLabel(c.deviceState) else null)) })
     val members = job.optJSONArray("members").map { it }
     val now = members.map { Option(it.optString("id"), it.optString("username")) }
     app.push(FormScreen(app, if (approve) tr("Approve the request") else if (id != null) tr("Edit") else if (assign) tr("New job") else tr("Request a job"), listOfNotNull(
-        Field("title", tr("Title"), value = job.str("title") ?: "", required = true, max = 120, hint = tr("For example: no signal")),
+        Field("type", tr("Kind of job"), Kind.SELECT, job.str("type") ?: "repair", JOB_TYPES.map { Option(it, jobType(it)) }, help = tr("New installation: the team can set the client's place and register the ONU. Give the client a plan and a PPPoE login first.")),
+        Field("title", tr("Title"), value = job.str("title") ?: if (job.str("type") == "installation") jobType("installation") else "", required = true, max = 120, hint = tr("For example: no signal")),
         Field("members", tr("Who does it (one or more)"), Kind.MANY, now.joinToString("\n") { it.value }, now, required = true).takeIf { assign },
         Field("description", tr("What to do"), Kind.LINES, job.str("description") ?: "", max = 2000),
         Field("dueOn", tr("Deadline"), Kind.DATE, job.str("dueOn") ?: ""),

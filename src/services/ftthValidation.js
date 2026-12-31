@@ -9,6 +9,8 @@
 'use strict';
 
 const { validPair } = require('../utils/geo.js');
+const { encrypt } = require('../utils/crypto.js');
+const { check } = require('../olt/ssh/zteConfig.js');
 
 const OTB_TYPES = ['odpd', 'rack_mount', 'wall_mount', 'pole_mount', 'outdoor_cabinet', 'joint_closure', 'other'];
 const POINT_KINDS = ['closure', 'pole', 'pop', 'slack', 'other'];
@@ -202,7 +204,13 @@ function phone(b, key, label) {
 }
 
 // Who changes these has to manage billing (routes/ftthAssets.js).
+const NETWORK_FIELDS = ['pppoeLogin', 'pppoePassword'];      // SA(HAL) only
 const BILLING_FIELDS = ['servicePlanId', 'dueOn', 'lastPaidOn', 'billingNotes'];
+
+// The same rules as the registration form of the OLT.
+function rule(name, value, field) {
+    try { return check(name, value, field); } catch (err) { throw new Invalid(field, `${err.message}.`); }
+}
 
 function parseCustomer(body, { partial = false, codeRequired = false } = {}) {
     const r = run(body, partial, [
@@ -234,6 +242,12 @@ function parseCustomer(body, { partial = false, codeRequired = false } = {}) {
         f('lastPaidOn', (b) => ({ last_paid_on: date(b, 'lastPaidOn', 'Last payment') })),
         f('billingNotes', (b) => ({ billing_notes: text(b, 'billingNotes', 'Billing notes', { max: 2000 }) })),
         f('technicianNotes', (b) => ({ technician_notes: text(b, 'technicianNotes', 'Technician notes', { max: 4000 }) })),
+        f('pppoePassword', (b) => ({ pppoe_secret: blank(b.pppoePassword) ? null : encrypt(rule('pppoePass', b.pppoePassword, 'pppoePassword')) })),
+        f('pppoeLogin', (b) => {
+            const v = text(b, 'pppoeLogin', 'PPPoE username', { max: 64 });
+            // Without a username the password means nothing.
+            return v == null ? { pppoe_login: null, pppoe_secret: null } : { pppoe_login: rule('pppoeUser', v, 'pppoeLogin') };
+        }),
     ]);
     if (!r.ok) return r;
     if (has(r.value, 'odpId')) { r.value.odp_id = r.value.odpId; delete r.value.odpId; }
@@ -260,6 +274,6 @@ function parseNearest(query) {
 
 module.exports = {
     POINT_KINDS, CABLE_ENDS, parsePoint, parseCable,
-    OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE, BILLING_FIELDS,
+    OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE, BILLING_FIELDS, NETWORK_FIELDS,
     parseOtb, parseOdc, parseOdp, parseCustomer, parseNearest,
 };

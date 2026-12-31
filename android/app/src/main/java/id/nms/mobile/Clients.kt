@@ -214,15 +214,18 @@ private val INSTALLATION = listOf("survey", "waiting_installation", "ready_to_in
 /** One client: the person, the plan, the device with its signal, the way there and the jobs. */
 class ClientScreen(app: MainActivity, private val id: Long, name: String) : PageScreen(app, name) {
     private val data = Data { api("GET", "/api/customers/$id") }
-    private val jobs = Data { api("GET", "/api/jobs?customer=$id").optJSONArray("jobs").map { it } }
+    private val jobs = Data { api("GET", "/api/jobs?customer=$id").optJSONArray("jobs").map { it }.filter { it.optString("status") != "done" } }
+    private val work = Data { api("GET", "/api/customers/$id/work").optJSONArray("work").map { it } }
+    private var workType: String? = null
     private var range = "24h"
     private val history = Data { api("GET", "/api/customers/$id/history?range=$range") }
 
     override val poll = true
     override val subtitle get() = data.value?.optJSONObject("customer")?.let { c -> listOfNotNull(c.str("code"), c.str("area")).joinToString(" · ") } ?: ""
-    override fun state() = listOf(data.value?.toString(), data.state.drop(1), jobs.value?.toString(), history.state, range)
+    override fun state() = listOf(data.value?.toString(), data.state.drop(1), jobs.value?.toString(), work.value?.toString(), work.error, workType, history.state, range)
     override fun refresh() {
         data.load()
+        work.load()
         if (Roles.canSeeJobs(role)) jobs.load()
         if (data.value?.getJSONObject("customer")?.deviceState != "none") history.load()
     }
@@ -247,7 +250,7 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
             }.takeIf { d.optBoolean("canEdit") }).ifEmpty { listOf(Item(tr("Refresh"), R.drawable.ic_refresh) { refresh() }) })
     })
 
-    private fun jobFor(c: JSONObject) = jobForm(app, json("customerId" to id, "customer" to c.optString("name"), "title" to if (troubled(c)) deviceLabel(c.deviceState) else null, "priority" to if (c.deviceState == "los") "urgent" else "normal"))
+    private fun jobFor(c: JSONObject) = jobForm(app, json("customerId" to id, "customer" to c.optString("name"), "type" to if (c.deviceState == "none") "installation" else null, "title" to if (troubled(c)) deviceLabel(c.deviceState) else null, "priority" to if (c.deviceState == "los") "urgent" else "normal"))
 
     override fun build() {
         val d = data.value ?: return add(data.placeholder())
@@ -286,9 +289,18 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
         val way = c.optJSONObject("way")
         val net = c.optJSONObject("network")
         add(values(tr("Area") to c.str("area"), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), "ODC" to way?.str("odc"), "OTB" to way?.str("otb"), "OLT" to net?.str("oltName"), "PON" to net?.str("pon"),
-            tr("PPPoE account") to c.str("pppoeUsername"), "Router" to c.str("router"), tr("Installation") to optionLabel(c.optString("installationStatus")), tr("Installed on") to c.str("installedOn")?.let(Format::day)))
+            tr("PPPoE account") to (c.str("pppoeUsername") ?: c.str("pppoeLogin")), "Router" to c.str("router"), tr("Installation") to optionLabel(c.optString("installationStatus")), tr("Installed on") to c.str("installedOn")?.let(Format::day)))
 
         jobs.value?.takeIf { it.isNotEmpty() }?.let { heading(tr("Jobs")); add(group(it.map { j -> jobRow(j) })) }
+
+        val done = work.value
+        val types = JOB_TYPES.filter { t -> done.orEmpty().any { it.optString("type") == t } }
+        heading(tr("Work history"), if (types.size < 2) null else ui.chip(workType?.let(::jobType) ?: tr("All"), workType != null, chevron = true) { v ->
+            ui.menu(v, (listOf(null) + types).map { t -> Item(t?.let(::jobType) ?: tr("All"), selected = t == workType) { workType = t; update() } })
+        })
+        if (done == null) add(work.placeholder())
+        else if (done.isEmpty()) add(ui.text(tr("No finished work yet. Installations, repairs and other jobs appear here with the report and the photos."), 14f, colors.muted))
+        else done.filter { workType == null || it.optString("type") == workType }.forEach { add(workCard(id, it)) }
     }
 }
 
@@ -348,7 +360,9 @@ fun clientForm(app: MainActivity, id: Long?, at: Pair<Double, Double>? = null, o
             choice("serviceStatus", tr("Service"), "not_started", SERVICE), choice("installationStatus", tr("Installation"), "survey", INSTALLATION), Field("installedOn", tr("Installed on"), Kind.DATE, v("installedOn")),
             Field("oltId", tr("Network (OLT)"), Kind.SELECT, olt, networks.map { Option(it.optString("id"), it.optString("name")) }, visible = { id == null && networks.size > 1 }),
             Field("odpId", "ODP", Kind.SELECT, firstOdp, odpsOn(olt)), Field("odpPort", tr("ODP port"), Kind.SELECT, v("odpPort"), portsOf(firstOdp), visible = { !it["odpId"].isNullOrEmpty() }),
-            Field("onuIndex", tr("Device"), Kind.SELECT, v("onuIndex"), devicesOn(olt)), Field("technicianNotes", tr("Notes for the technician"), Kind.LINES, v("technicianNotes"), max = 4000))
+            Field("onuIndex", tr("Device"), Kind.SELECT, v("onuIndex"), devicesOn(olt)), Field("technicianNotes", tr("Notes for the technician"), Kind.LINES, v("technicianNotes"), max = 4000)) + if (!Roles.isSuperAdmin(s.role)) emptyList() else listOf(
+            Field("pppoeLogin", tr("PPPoE username"), value = v("pppoeLogin"), max = 64, help = tr("Given to a ZTE ONU when it is registered from an installation job. An ONU that is registered already does not change.")),
+            Field("pppoePassword", tr("PPPoE password"), Kind.PASSWORD, hint = if (old.optBoolean("pppoePasswordSet")) tr("Saved. Empty: keep it") else "", max = 64))
         app.push(FormScreen(app, if (id == null) tr("Add client") else tr("Edit %s", v("name")), fields, onChange = { key ->
             val now = form.values()
             fun takeOdp(value: String, port: String) { chosenOdp = value; form.set("odpId", value); form.options("odpPort", portsOf(value)); form.set("odpPort", port) }
@@ -386,10 +400,11 @@ class PickClientScreen(app: MainActivity, private val onPick: (JSONObject) -> Un
 class PlansScreen(app: MainActivity) : PageScreen(app, tr("Service plans")) {
     private val plans = Data { api("GET", "/api/billing/plans") }
     private val clients = Data { api("GET", "/api/customers").optJSONArray("customers").map { it } }
+    private val profiles = Data { api("GET", "/api/billing/registration-profiles").optJSONArray("profiles").map { it } }
     private val currency get() = plans.value?.str("currency")
 
-    override fun refresh() { plans.load(); clients.load() }
-    override fun state() = listOf(plans.state, clients.value?.map { listOf(it.optString("serviceStatus"), it.optJSONObject("plan")?.toString()) })
+    override fun refresh() { plans.load(); clients.load(); if (superAdmin) profiles.load() }
+    override fun state() = listOf(plans.state, profiles.state, clients.value?.map { listOf(it.optString("serviceStatus"), it.optJSONObject("plan")?.toString()) })
     override fun actions() = listOf(Action(R.drawable.ic_plus, tr("Add plan")) { edit(null) })
 
     override fun build() {
@@ -400,26 +415,34 @@ class PlansScreen(app: MainActivity) : PageScreen(app, tr("Service plans")) {
         }
         add(ui.button(tr("Give clients a plan"), Style.PRIMARY, R.drawable.ic_check) { app.push(ClientsScreen(app, choosing = true)) })
         heading(tr("Plans and prices"))
-        if (list.isEmpty()) return add(ui.empty(tr("No plans yet"), tr("Add your first plan with its speed and price per month."), R.drawable.ic_tag))
-        add(group(list.map { p ->
-            Row(p.optString("name"), listOfNotNull(planSpeed(p), tr("%d clients", p.optInt("clientCount")), if (p.optBoolean("active")) null else tr("Not offered")).joinToString(" · "),
+        if (list.isEmpty()) add(ui.empty(tr("No plans yet"), tr("Add your first plan with its speed and price per month."), R.drawable.ic_tag))
+        else add(group(list.map { p ->
+            Row(p.optString("name"), listOfNotNull(planSpeed(p), tr("%d clients", p.optInt("clientCount")), if (p.optBoolean("active")) null else tr("Not offered"), if (superAdmin && p.str("registrationProfileId") == null) tr("No registration profile") else null).joinToString(" · "),
                 money(p.optDouble("price"), currency), icon = R.drawable.ic_tag) { edit(p) }
         }))
+        if (!superAdmin) return
+        heading(tr("Registration profiles"), ui.chip(tr("Add"), true) { registrationProfileForm(app, null) })
+        add(ui.text(tr("Only for ZTE OLTs. A plan uses one of these, so that a technician can register the ONU of a new client with one button."), 14f, colors.muted))
+        val all = profiles.value ?: return add(profiles.placeholder())
+        if (all.isNotEmpty()) add(group(all.map { p -> Row(p.optString("name"), listOf(p.optString("tcontProfile"), p.optString("downProfile"), "VLAN ${p.optInt("vlan")}").joinToString(" · "), icon = R.drawable.ic_sliders) { registrationProfileForm(app, p) } }))
     }
 
     private fun edit(p: JSONObject?) {
         val id = p?.optLong("id")
         fun n(key: String) = p?.num(key)?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() } ?: ""
         val inUse = p?.optInt("clientCount") ?: 0
-        app.push(object : FormScreen(app, p?.optString("name") ?: tr("Add plan"), listOf(
+        val ways = profiles.value.orEmpty().map { Option(it.optString("id"), it.optString("name")) }
+        app.push(object : FormScreen(app, p?.optString("name") ?: tr("Add plan"), listOfNotNull(
             Field("name", tr("Name"), value = p?.str("name") ?: "", required = true, max = 64),
             Field("price", tr("Price per month (%s)", currency ?: "IDR"), Kind.DECIMAL, n("price"), required = true, help = if (inUse > 0) tr("A new price applies to all %d clients with this plan.", inUse) else ""),
             Field("downloadMbps", tr("Download in Mbps"), Kind.DECIMAL, n("downloadMbps")),
             Field("uploadMbps", tr("Upload in Mbps"), Kind.DECIMAL, n("uploadMbps")),
             Field("description", tr("Description"), Kind.LINES, p?.str("description") ?: "", max = 500),
+            if (superAdmin && profiles.value != null) Field("registrationProfileId", tr("Registration profile (ZTE OLT)"), Kind.SELECT, p?.str("registrationProfileId") ?: "", listOf(Option("", tr("None"))) + ways) else null,
             Field("active", tr("Offered to new clients"), Kind.SWITCH, (p?.optBoolean("active") ?: true).toString())),
             save = { v ->
                 val body = JSONObject(v).put("active", v["active"] == "true")
+                v["registrationProfileId"]?.let { body.put("registrationProfileId", it.toLongOrNull() ?: JSONObject.NULL) }
                 Api.call(app.session!!, if (id == null) "POST" else "PATCH", "/api/billing/plans" + if (id == null) "" else "/$id", body)
             }) {
             override fun actions() = if (id == null) emptyList() else listOf(Action(R.drawable.ic_trash, tr("Delete")) {

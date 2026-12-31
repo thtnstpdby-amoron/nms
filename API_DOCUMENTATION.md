@@ -51,7 +51,11 @@ All REST and WebSocket endpoints below require an authenticated session
 | GET | `/api/server/releases` | Newer releases (`?fresh=1` asks GitHub again) (SA(HAL)). |
 | POST | `/api/server/update` | `{tag}`: asks the root service of the machine to install this release (SA(HAL)). Answers 202; follow it with `GET /api/server`. |
 | GET/POST | `/api/billing/plans` | Service plans with price and number of clients; add one (admin, SA(HAL)). |
-| PATCH/DELETE | `/api/billing/plans/:id` | Change or delete a plan (admin, SA(HAL)). A plan in use cannot be deleted. |
+| PATCH/DELETE | `/api/billing/plans/:id` | Change or delete a plan (admin, SA(HAL)). A plan in use cannot be deleted. `registrationProfileId` is seen and changed by SA(HAL) only. |
+| GET/POST | `/api/billing/registration-profiles` | SA(HAL). How a ZTE OLT registers an ONU: `{name, onuType, tcontProfile, downProfile, vlan, vlanProfile, lanPort}`. A plan points at one. |
+| PATCH/DELETE | `/api/billing/registration-profiles/:id` | SA(HAL). Change or delete one. One that a plan uses cannot be deleted. |
+| GET | `/api/customers/:id/work` | Everyone who sees the client. The finished jobs there: kind, report, team, registered ONU, photos. |
+| GET | `/api/customers/:id/work/:jobId/files/:fileId` | One of these photos. |
 | GET | `/api/customers` | All clients of the caller's areas with plan, next payment (`dueOn`) and the state of their device. Technicians get no OLT, PON or router data. |
 | GET | `/api/customers/options` | Networks, ODPs with free ports and their place and devices without a client, for the client form. |
 | GET | `/api/customers/:id`, `/api/customers/:id/history` | One client with device metrics; the signal over time (`?range=1h\|6h\|24h\|7d\|30d`). |
@@ -71,9 +75,12 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/jobs/requests` | Beta. A lead technician asks for a job. |
 | GET | `/api/jobs/assignees` | Beta. Technicians and lead technicians with their open jobs (SA(HAL)). |
 | GET | `/api/jobs/notices?after=ID` | Beta. What the caller was told about jobs since that notice (`{last, notices}`), for a phone that was offline. |
-| GET/PATCH | `/api/jobs/:id` | Beta. One job with client, photos and report; change it or approve a request (SA(HAL)). |
+| GET/PATCH | `/api/jobs/:id` | Beta. One job (`type`: `installation`, `repair` or `other`) with client, photos and report; change it or approve a request (SA(HAL)). |
 | POST | `/api/jobs/:id/status` | Beta. `{status, report}`: `in_progress`, `done` (needs a report), `cancelled`, `rejected` or `assigned` (open again). |
 | POST | `/api/jobs/:id/delay`, `/api/jobs/:id/delay/answer` | Beta. The team asks for another day `{to, reason}`; SA(HAL) answers `{accept}`. |
+| POST | `/api/jobs/:id/location` | Beta. `{latitude, longitude}`: corrects the client's place. Only the team of an open job of the type `installation`. |
+| POST | `/api/jobs/:id/onu/search` | Beta. Same people. The ONUs that wait for registration on the ZTE OLT of the client: `{serial, vendor, likely}`. |
+| POST | `/api/jobs/:id/onu` | Beta. Same people. `{serial}`: registers this ONU with the plan's registration profile and links it to the client. Can take a minute. |
 | POST | `/api/jobs/:id/files` | Beta. Add a photo: the picture itself as the body. |
 | GET/DELETE | `/api/jobs/:id/files/:fileId` | Beta. Read or delete a photo. |
 | GET | `/app/nms.apk`, `/app/version.json` | The Android app and its version. No sign-in needed. |

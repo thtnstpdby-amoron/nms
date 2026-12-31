@@ -196,6 +196,8 @@ class PickPlaceScreen(app: MainActivity, private val start: Pair<Double, Double>
     private val network = Data { Network.load(session) }
     private val chips by lazy { FrameLayout(app) }
     private var placed = false
+    /** Where the map starts when neither a place nor the own position is known. */
+    var otherwise: Pair<Double, Double>? = null
 
     override fun refresh() { super.refresh(); if (network.value == null) network.load() }
 
@@ -227,6 +229,7 @@ class PickPlaceScreen(app: MainActivity, private val start: Pair<Double, Double>
         // The old place, else where the user stands, else where the network is.
         val at = start ?: near ?: map.myPosition
         if (at != null) { placed = true; map.moveTo(at.first, at.second, 18.0) }
+        else if (otherwise != null) map.moveTo(otherwise!!.first, otherwise!!.second, 18.0)     // the own position can still come
         else if (map.markers.isNotEmpty()) { placed = true; map.post { map.fit(map.markers.map { it.lat to it.lng }) } }
     }
 }

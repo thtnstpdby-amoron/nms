@@ -544,7 +544,9 @@ async function registerOnu(olt, input, { dryRun = true, actor = null } = {}) {
 // OLT) and return the masked preview with a plan token. Nothing is sent.
 // Apply: only with the token of that preview, so exactly the reviewed command
 // sequence is sent; any difference (edited field, other OLT, restart) refuses.
-// `trustedReplay` is for recoverUnsaved only (re-applying an applied change).
+// `trustedReplay`: the values do not come from a form, so there is no preview to
+// compare with: recoverUnsaved (re-applying an applied change) and
+// installationService (what SA(HAL) prepared). The checks run all the same.
 async function registerOnuTemplate(olt, input, { dryRun = true, actor = null, planToken = null, trustedReplay = false } = {}) {
     let plan;
     try { plan = onuTemplates.buildTemplatePlan(input, { oltId: olt.id }); }

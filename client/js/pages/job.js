@@ -5,7 +5,8 @@ import { store } from '../core/store.js';
 import { setPageTitle } from '../core/shell.js';
 import { api } from '../utils/api.js';
 import { canSeeCustomers } from '../utils/roles.js';
-import { openJobForm, jobBadges, isLate } from '../components/jobForm.js';
+import { openJobForm, jobBadges, isLate, JOB_TYPES } from '../components/jobForm.js';
+import { installationHtml, openPlaceDialog, openRegisterDialog } from '../components/installation.js';
 import { clientHref, day, deviceBadge, deviceSince, rxText, fmtDay, phoneHtml, directionsHref } from '../components/clients.js';
 import { icon, esc, pageHeader, emptyState, confirmDialog, openDialog, toast, fmtDateTime } from '../utils/ui.js';
 
@@ -54,8 +55,9 @@ export function renderJobPage({ appView }) {
         const delay = open && j.delay ? `<div class="alert alert-warning">${icon('calendar', { size: 18 })}<div class="alert-body"><div class="alert-title">${esc(j.delay.by ?? 'The team')} asks to do this on ${esc(fmtDay(j.delay.to))}</div><div class="alert-text pre">${esc(j.delay.reason)}</div></div>
             ${j.canManage ? '<div class="alert-actions"><button type="button" class="btn btn-sm btn-primary" data-act="yes">Accept</button><button type="button" class="btn btn-sm" data-act="no">Refuse</button></div>' : ''}</div>` : '';
         page.innerHTML = `
-            ${pageHeader({ title: esc(j.title), titleExtra: jobBadges(j), subtitle: esc(j.customer ?? ''), actions })}
+            ${pageHeader({ title: esc(j.title), titleExtra: jobBadges(j), subtitle: esc([JOB_TYPES[j.type]?.label, j.customer].filter(Boolean).join(' · ')), actions })}
             ${delay}
+            ${installationHtml(data)}
             <div class="grid grid-2">
                 ${card('list', 'Job', `${j.description ? `<p class="pre">${esc(j.description)}</p>` : ''}${kv([
                     ['Deadline', `<span class="${isLate(j) ? 'text-danger' : ''}">${esc(fmtDay(j.dueOn))}</span>`],
@@ -103,9 +105,11 @@ export function renderJobPage({ appView }) {
         else if (act === 'reopen') send('status', { status: 'assigned' }, 'Job opened again');
         else if (act === 'yes' || act === 'no') send('delay/answer', { accept: act === 'yes' }, act === 'yes' ? 'New deadline saved' : 'The deadline stays');
         else if (act === 'edit') { if (await openJobForm(j)) load(); }
+        else if (act === 'place') { if (await openPlaceDialog(id, data.client)) load(); }
+        else if (act === 'onu') { await openRegisterDialog(id, data.client.name); load(); }
         else if (act === 'done') ask({
             title: 'Finish job', label: 'Send report', path: 'status', done: 'Report sent', read: (v) => ({ status: 'done', report: v('report') }),
-            body: `<label class="input-label" for="job-report">Report: what was wrong, and what was done</label><textarea id="job-report" data-f="report" class="input-field w-fill" rows="5" maxlength="4000" autofocus></textarea>${data.files.length ? '' : '<p class="text-sm text-muted mt-2">There are no photos yet. Add them before you finish, if you have some.</p>'}`
+            body: `<label class="input-label" for="job-report">${j.type === 'repair' ? 'Report: what was wrong, and what was done' : 'Report: what was done'}</label><textarea id="job-report" data-f="report" class="input-field w-fill" rows="5" maxlength="4000" autofocus></textarea>${data.files.length ? '' : '<p class="text-sm text-muted mt-2">There are no photos yet. Add them before you finish, if you have some.</p>'}`
         });
         else if (act === 'delay') ask({
             title: 'Ask for another day', label: 'Send', path: 'delay', done: 'Request sent', read: (v) => ({ to: v('to'), reason: v('reason') }),

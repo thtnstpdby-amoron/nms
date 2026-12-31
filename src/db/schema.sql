@@ -1151,3 +1151,38 @@ CREATE OR REPLACE TRIGGER trg_ftth_cables_odp   AFTER DELETE ON odps        FOR 
 CREATE OR REPLACE TRIGGER trg_ftth_cables_point AFTER DELETE ON ftth_points FOR EACH ROW EXECUTE FUNCTION ftth_release_cables('point');
 
 COMMIT;
+
+
+-- ============================================================
+-- New installations (2026-12-31).
+--
+-- SA(HAL) prepares the client (plan, PPPoE login) and gives an installation
+-- job; the team registers the ONU from the job. How it is registered on a ZTE
+-- OLT comes from the registration profile of the plan. The names in it are
+-- those of the OLT, and are checked there before every registration.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS registration_profiles (
+    id            SERIAL PRIMARY KEY,
+    name          TEXT NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 64),
+    onu_type      TEXT NOT NULL,
+    tcont_profile TEXT NOT NULL,                -- upload
+    down_profile  TEXT NOT NULL,                -- download
+    vlan          INTEGER NOT NULL CHECK (vlan BETWEEN 1 AND 4094),
+    vlan_profile  TEXT,                         -- only for ZTE ONUs, which get the PPPoE login from the OLT
+    lan_port      TEXT NOT NULL DEFAULT 'veip_1' CHECK (lan_port IN ('veip_1', 'eth_0/1', 'none')),    -- only for the other ONUs
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_registration_profiles_name ON registration_profiles (lower(name));
+ALTER TABLE service_plans ADD COLUMN IF NOT EXISTS registration_profile_id INTEGER REFERENCES registration_profiles (id) ON DELETE RESTRICT;
+
+-- The login the ONU gets when it is registered. The password is encrypted.
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS pppoe_login TEXT;
+ALTER TABLE ftth_customers ADD COLUMN IF NOT EXISTS pppoe_secret TEXT;
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'repair';
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_type_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_type_check CHECK (type IN ('installation', 'repair', 'other'));
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_serial TEXT;              -- the ONU registered from this job
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_registered_at TIMESTAMPTZ;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_registered_by TEXT;

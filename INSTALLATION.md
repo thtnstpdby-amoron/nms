@@ -126,3 +126,23 @@ nms version    # currently installed version tag
 ```
 
 See `TROUBLESHOOTING.md` if any of these come back unhealthy.
+
+## New client installations (ZTE OLT)
+
+Do this once, as SA(HAL), under **Service Plans**:
+
+1. Add a **registration profile**: the upload, download and VLAN profile names of the OLT.
+2. Edit each plan and choose its registration profile.
+
+Then for every new client:
+
+1. Add the client: OLT, ODP, plan and **PPPoE login**. Put the pin on the house, if known.
+2. Give a job of the kind **New installation** to the technicians.
+3. At the house the team connects the ONU, opens the job, sets the place on the
+   map and presses **Register ONU**. They choose the serial number that is on the sticker.
+4. SA(HAL) gets a message. Press **Save to flash** on the OLT page: before that,
+   the registration is lost when the OLT restarts.
+
+The team can only do this while the job is open. ONUs that are not ZTE do not
+get the PPPoE login from the OLT: it is set on the ONU itself. OLTs of other
+makes register an ONU by themselves; choose the device in the client form.
