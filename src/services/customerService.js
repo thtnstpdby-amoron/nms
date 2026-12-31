@@ -5,6 +5,7 @@
 
 const { pool } = require('../db/pool.js');
 const assets = require('./ftthAssetService.js');
+const { settleClientAlerts } = require('./notificationService.js');
 const removedOnus = require('../olt/removedOnus.js');
 const { buildLiveSnapshot, deviceState } = require('./ftthLiveStatus.js');
 const { currency } = require('./servicePlanService.js');
@@ -165,6 +166,7 @@ function createCustomerService({ oltStore, deviceStore, getOltConnection }) {
              UPDATE ftth_customers SET ${sets[change.action]}, updated_at = now()
               WHERE id IN (SELECT id FROM wanted) AND (SELECT count(*) FROM wanted) = cardinality($1::int[])
              RETURNING id`, values);
+        if (change.action === 'status') await settleClientAlerts();
         return rows.length === ids.length ? rows.length : null;
     }
 

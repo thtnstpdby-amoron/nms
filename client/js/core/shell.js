@@ -422,15 +422,15 @@ function renderConn() {
 }
 
 /* ------------------------------------------------------- notifications */
-const CAT_TONE = { ONU_WEAK_SIGNAL: 'warning', ONU_OFFLINE: 'danger', OLT_DISCONNECT: 'danger', ROUTER_DISCONNECT: 'danger', PPPOE_DISCONNECT: 'warning' };
-const CAT_ICON = { ONU_WEAK_SIGNAL: 'signal', ONU_OFFLINE: 'onu', OLT_DISCONNECT: 'olt', ROUTER_DISCONNECT: 'router', PPPOE_DISCONNECT: 'userX' };
+const CAT_TONE = { ONU_DELETED: 'danger', ONU_WEAK_SIGNAL: 'warning', ONU_OFFLINE: 'danger', OLT_DISCONNECT: 'danger', ROUTER_DISCONNECT: 'danger', PPPOE_DISCONNECT: 'warning' };
+const CAT_ICON = { ONU_DELETED: 'unplug', ONU_WEAK_SIGNAL: 'signal', ONU_OFFLINE: 'onu', OLT_DISCONNECT: 'olt', ROUTER_DISCONNECT: 'router', PPPOE_DISCONNECT: 'userX' };
 
 /** The page of what an alert is about: the client, else the ONU, the PPPoE accounts, the OLT or the router. */
 export function alertHref(n) {
     const e = encodeURIComponent;
     if (n.customer_id) return clientHref(n.customer_id);
     if (n.onu_olt_id && n.onu_index) return `#/olt/${e(n.onu_olt_id)}/onu/${e(n.onu_index)}`;
-    if (n.device_type === 'olt') return `#/olt-details?id=${e(n.device_id)}`;
+    if (n.device_type === 'olt') return `#/olt-details?id=${e(String(n.device_id).split(':')[0])}`;
     if (n.device_type === 'router' && hasRouterAccess(user())) return n.pppoe_user ? `#/pppoe?id=${e(n.device_id)}&find=${e(n.pppoe_user)}` : `#/router-details?id=${e(n.device_id)}`;
     return '#/notifications';
 }
@@ -453,7 +453,7 @@ export function notificationItemHtml(n, { asButton = true } = {}) {
                     ${resolved ? '<span class="badge badge-success badge-sm">Resolved</span>' : ''}
                 </span>
                 <span class="notif-msg">${esc(n.message)}</span>
-                ${resolved ? `<span class="notif-resolved">${n.category === 'ONU_WEAK_SIGNAL' ? 'Signal is good again' : 'Back online'}${downtime ? ` · ${n.category === 'ONU_WEAK_SIGNAL' ? 'weak' : 'down'} for ${esc(downtime)}` : ''}</span>` : ''}
+                ${resolved ? `<span class="notif-resolved">${n.category === 'ONU_WEAK_SIGNAL' ? 'Signal is good again' : n.category === 'ONU_DELETED' ? 'Not waiting for an ONU any more' : downtime ? 'Back online' : 'Closed'}${downtime && n.category !== 'ONU_DELETED' ? ` · ${n.category === 'ONU_WEAK_SIGNAL' ? 'weak' : 'down'} for ${esc(downtime)}` : ''}</span>` : ''}
                 <span class="notif-meta">
                     <span title="${esc(new Date(n.occurred_at || n.created_at).toLocaleString())}">${esc(fmtRelative(n.occurred_at || n.created_at))}</span>
                     ${n.device_name ? `<span>· ${esc(n.device_name)}</span>` : ''}

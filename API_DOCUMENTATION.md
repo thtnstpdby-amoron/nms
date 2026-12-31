@@ -26,6 +26,7 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/push/subscribe` / `/api/push/unsubscribe` | Manage this browser's push subscription. |
 | GET | `/api/activity-log` | Query the audit log (category/actor/date/search filters). |
 | GET | `/api/device-notifications` | In-app notification feed. Alerts name what they are about: `customer_id`, `onu_olt_id` + `onu_index`, `pppoe_user`. |
+| GET | `/api/alerts` | The alerts of the caller's areas (SA(HAL), lead technicians), filtered together: `state` (`open`, `closed`, `unread`, `all`), `category`, `area`, `device` (`olt:<id>`, `router:<id>`), `days`, `q`, `before`, `limit`. Answers `alerts`, `more`, `counts` per category and `areas`. |
 | GET | `/api/areas`, `/api/areas/manage` | List / manage area definitions. |
 | POST | `/api/areas/manage` | Create or update an area. |
 | DELETE | `/api/areas/manage/:id` | Delete an area. |

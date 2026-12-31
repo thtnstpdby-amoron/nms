@@ -70,6 +70,7 @@ class ChangeScreen(
         val job = r.optJSONObject("result")
         val status = job?.optString("status") ?: if (r.optBoolean("applied")) "success" else "failed"
         val good = status == "success" || status == "applied_unsaved"
+        r.str("notice")?.let { add(ui.note(it, colors.warning, R.drawable.ic_alert)) }
         add(ui.empty(jobStatus(status), job?.optJSONObject("failure")?.let { listOfNotNull(it.str("step"), it.str("error")).joinToString(": ") } ?: "", if (good) R.drawable.ic_check_circle else R.drawable.ic_alert_circle, if (good) colors.success else colors.danger))
         if (good) {
             add(ui.note(tr("The change works now, but it is lost when the OLT restarts, until you save it to flash."), colors.warning, R.drawable.ic_save))

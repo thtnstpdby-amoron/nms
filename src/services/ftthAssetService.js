@@ -18,6 +18,7 @@
 
 const { pool } = require('../db/pool.js');
 const topologyService = require('./topologyService.js');
+const { settleClientAlerts } = require('./notificationService.js');
 const { haversineMeters, validPair, boundingBox } = require('../utils/geo.js');
 
 const { OLT_LOCK_SHARED_SQL } = topologyService;
@@ -486,7 +487,7 @@ async function updateCustomer(id, values, { oltExists, session, sees, serialFor 
     if (!existing) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
     let next = { ...existing, ...values };
     try {
-        return await withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
+        const done = await withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
             const before = (await db.query(`SELECT * FROM ftth_customers WHERE id = $1 FOR UPDATE`, [id])).rows[0];
             if (!before) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
             for (const k of DATE_COLS) before[k] = isoDate(before[k]);      // compare dates as YYYY-MM-DD
@@ -528,6 +529,8 @@ async function updateCustomer(id, values, { oltExists, session, sees, serialFor 
             });
             return getCustomer(id, db);
         });
+        if (has(values, 'onu_index') || has(values, 'service_status')) await settleClientAlerts();
+        return done;
     } catch (err) {
         if (!(err instanceof FtthRefusal) && !err.ftthCtx) err.ftthCtx = await refusalContext(existing.olt_id, existing, next);
         throw err;
@@ -537,7 +540,7 @@ async function updateCustomer(id, values, { oltExists, session, sees, serialFor 
 async function deleteCustomer(id, { oltExists, session }) {
     const existing = await getCustomerRow(id);
     if (!existing) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
-    return withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
+    const done = await withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
         const r = await db.query(`DELETE FROM ftth_customers WHERE id = $1 RETURNING *`, [id]);
         if (!r.rows[0]) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
         const c = r.rows[0];
@@ -547,6 +550,8 @@ async function deleteCustomer(id, { oltExists, session }) {
         });
         return c;
     });
+    await settleClientAlerts();
+    return done;
 }
 
 /* ------------------------------------------------------------------ ODP ports, ONU options */

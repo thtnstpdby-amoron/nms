@@ -467,7 +467,7 @@ export async function removeOnu(oltId, onuIndex, { onBusy, showResult, onDeleted
     try {
         const res = await oltSsh('olt-remove-onu', { oltId, onuIndex }, { timeoutMs: 120000 });
         if (isApplied(res)) {
-            toast({ title: 'ONU deleted', message: label, tone: 'success' });
+            toast({ title: 'ONU deleted', message: res.notice ?? label, tone: res.notice ? 'warning' : 'success' });
             store.getOltDetail(oltId);
             if (onDeleted) onDeleted(res);
             else window.location.hash = href.list(oltId);

@@ -193,7 +193,7 @@ class AlertService : Service(), LiveListener {
 
     private fun channel(a: Alert) = when (a.category) {
         "PPPOE_DISCONNECT" -> PPPOE
-        "ONU_OFFLINE", "ONU_WEAK_SIGNAL" -> ONUS
+        "ONU_DELETED", "ONU_OFFLINE", "ONU_WEAK_SIGNAL" -> ONUS
         else -> DEVICES
     }
 

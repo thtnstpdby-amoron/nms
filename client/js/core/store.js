@@ -22,6 +22,7 @@ export const store = {
     oltDetails: {},
 
     notifications: [],
+    alertVersion: 0,        // changes with every message about alerts
     unreadCount: 0,
 
     activityLogs: [],
@@ -177,10 +178,12 @@ export const store = {
             this.arpList[payload.routerId] = payload.data;
             this.notify();
         } else if (payload.type === 'notification-list') {
+            this.alertVersion++;
             this.notifications = payload.data || [];
             this._updateUnreadCount();
             this.notify();
         } else if (payload.type === 'notification-new') {
+            this.alertVersion++;
 
             this.notifications.unshift(payload.data);
             if (this.notifications.length > 30) {
@@ -195,6 +198,7 @@ export const store = {
         } else if (payload.type === 'notification-job') {
             window.dispatchEvent(new CustomEvent('nms-job', { detail: payload.data }));
         } else if (payload.type === 'notification-resolved') {
+            this.alertVersion++;
 
             const existing = this.notifications.find(n => n.id === payload.data.id);
             if (existing) {
@@ -278,13 +282,14 @@ export const store = {
     markNotificationRead(id) {
 
         const notif = this.notifications.find(n => n.id === id);
-        if (notif && !notif.read) {
+        if (notif?.read) return;
+        this.alertVersion++;
+        if (notif) {
             notif.read = true;
             this._updateUnreadCount();
             this.notify();
-
-            this.send('mark-notification-read', { id });
         }
+        this.send('mark-notification-read', { id });        // also an older one, which is not in this list
     },
     // Any notification still showing the unread dot (resolved ones included).
     // The bell badge (unreadCount) only counts unread alerts that are still active.

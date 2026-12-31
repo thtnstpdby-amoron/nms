@@ -6,6 +6,7 @@ const onuTemplates = require('../../olt/ssh/onuRegisterTemplates.js');
 const logger = require('../../utils/logger.js');
 const { sendToClient } = require('../broadcast.js');
 const removedOnus = require('../../olt/removedOnus.js');
+const deletedOnus = require('../../services/deletedOnuService.js');
 const { summarize } = require('../../olt/oltStatsProcessor.js');
 
 // SSH/CLI operations against an OLT. All are admin-only (ADMIN_ONLY_ACTIONS in
@@ -130,7 +131,13 @@ module.exports = {
         run('remove', cmd, ctx, async (olt) => {
             const res = await oltSsh.removeOnu(olt, { onuIndex: cmd.onuIndex, save: cmd.save === true },
                 { dryRun: cmd.dryRun === true, actor: actorOf(ctx) });
-            if (res?.applied) refreshSummaryAfterRemove(olt.id, ctx);
+            if (cmd.dryRun === true) {
+                const warning = await deletedOnus.warning(olt, res.onuIndex);
+                if (warning) res.preflight.warnings.push(warning);
+            } else if (['success', 'applied_unsaved'].includes(res.result?.status)) {
+                refreshSummaryAfterRemove(olt.id, ctx);
+                res.notice = await deletedOnus.onuDeleted(olt, res.onuIndex, ctx.ws?.session);
+            }
             return res;
         }),
 

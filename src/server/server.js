@@ -114,6 +114,7 @@ app.use('/api', authRoutes);
 app.use('/api/push', pushRoutes);
 app.use('/api/activity-log', activityLogRoutes);
 app.use('/api/device-notifications', deviceNotificationRoutes);
+app.use('/api/alerts', require('./routes/alerts.js'));
 app.use('/api/areas', areasRoutes);
 app.use('/api/topology', topologyRoutes);
 app.use('/setup/api', setupRoutes);

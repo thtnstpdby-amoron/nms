@@ -647,6 +647,7 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
             message: 'The selected ONUs are removed from the OLT running configuration.',
             impacts: [
                 'Subscribers on these ONUs lose service immediately.',
+                'Their clients stay, without an ONU, and are put in the alerts.',
                 'Each removal runs as a recorded configuration job.',
                 'Use “Save to Flash” afterwards to make the removal permanent.'
             ],
@@ -665,6 +666,7 @@ export function renderOltDetailsPage({ appView, routerId: oltId }) {
                 const res = await oltSsh('olt-remove-onu', { oltId, onuIndex }, { timeoutMs: 120000 });
                 if (res.result?.status === 'success' || res.result?.status === 'applied_unsaved') {
                     successCount++;
+                    if (res.notice) toast({ title: 'ONU deleted', message: res.notice, tone: 'warning' });
                     // The server already leaves this ONU out; show that now.
                     store.getOltDetail(oltId);
                 } else {

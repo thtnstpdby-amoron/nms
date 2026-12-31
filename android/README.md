@@ -86,6 +86,8 @@ For alerts that arrive on time:
 3. On Xiaomi, Oppo, Vivo, Realme and some others, also allow "Autostart" in the Android settings.
 4. Press **Send a test alert** in Settings. It must make a sound. Settings also warns when an alert channel is silent or the notification volume is off.
 
+The alerts page filters by state, area, device, period, kind and words; the server does it (`GET /api/alerts`), over all alerts it keeps.
+
 Pressing an alert, in Android or in the app, opens what it is about: the client, else the ONU, the OLT or the router. A PPPoE alert opens the client when the account is linked to an ONU, else the account on its router (SA(HAL) only). A job message opens the job.
 
 - **Channels:** Android keeps the first importance of a channel for good. To make a channel louder it needs a new name (`loud-…` in `AlertService.kt`).

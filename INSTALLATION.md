@@ -146,3 +146,8 @@ Then for every new client:
 The team can only do this while the job is open. ONUs that are not ZTE do not
 get the PPPoE login from the OLT: it is set on the ONU itself. OLTs of other
 makes register an ONU by themselves; choose the device in the client form.
+
+When an ONU is deleted here (**Delete ONU**), its client stays on the ODP but has
+no ONU any more. **Alerts** shows "Client without an ONU" until the client gets a
+new one, stops the service or is deleted. An ONU deleted directly on the OLT is
+not taken off its client: that can also be a restart with unsaved changes.

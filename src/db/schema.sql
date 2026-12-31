@@ -136,6 +136,9 @@ ALTER TABLE system_alerts ADD COLUMN IF NOT EXISTS downtime_ms BIGINT;
 
 ALTER TABLE system_alerts ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ;
 
+-- The client whose ONU was deleted (category ONU_DELETED). The other alerts find their client through the device.
+ALTER TABLE system_alerts ADD COLUMN IF NOT EXISTS customer_id INTEGER;
+
 CREATE INDEX IF NOT EXISTS idx_system_alerts_unresolved
     ON system_alerts (device_type, device_id, category) WHERE resolved_at IS NULL;
 

@@ -489,6 +489,8 @@ class ScreensTest {
         val bell = page(app).first { it.contentDescription?.startsWith("Alerts") == true }
         assertTrue("the unread alert is counted", "1" in texts(app))
         bell.performClick()
+        val weak = """{"id":5,"category":"ONU_WEAK_SIGNAL","device_type":"olt","device_id":"1:10.2","customer_id":7,"device_name":"Budi","message":"Weak: -28 dBm","occurred_at":"2026-12-26T10:00:00Z","read":false,"resolved_at":null}"""
+        app.top!!.give("data", JSONObject("""{"alerts":[$weak],"more":false,"counts":{"ONU_WEAK_SIGNAL":1},"areas":["North"]}"""))
         assertTrue(texts(app).toString(), "Weak signal · Budi" in texts(app))
         tap(app, "Weak signal · Budi")
         assertTrue("the client of the alert opens", app.top is ClientScreen)
@@ -498,9 +500,9 @@ class ScreensTest {
         assertFalse("Who does it (one or more)" in texts(app))
         app.back(2)
         app.live!!.receive("""{"type":"notification-resolved","data":{"id":5}}""")
-        assertTrue(texts(app).any { it.endsWith("Resolved") })
-        tap(app, "Active")
-        assertTrue("No alerts" in texts(app))
+        assertTrue(app.live!!.alerts.single().resolved)
+        app.top!!.give("data", JSONObject("""{"alerts":[],"more":false,"counts":{},"areas":[]}"""))
+        assertTrue(texts(app).toString(), "No alerts" in texts(app))
         assertFalse(page(start(Roles.VIEWER)).any { it.contentDescription?.startsWith("Alerts") == true })
     }
 
@@ -612,6 +614,30 @@ class ScreensTest {
         assertTrue(press(shown.getNotification("job", 8)).top is WorkJobsScreen)
         service.onSessionEnded()
         assertTrue(shown.allNotifications.any { it.extras.getString("android.title") == "Please sign in again" })
+    }
+
+    @Test fun alertsAreFilteredByTheServer() {
+        val app = start(Roles.SUPER_ADMIN)
+        val screen = AlertsScreen(app)
+        app.push(screen)
+        fun path() = AlertsScreen::class.java.getDeclaredMethod("path").apply { isAccessible = true }.invoke(screen).toString().substringBefore('#')
+        fun give(more: Boolean = false) = screen.give("data", JSONObject("""{"alerts":[{"id":9,"category":"ONU_DELETED","device_type":"olt","device_id":"1:10.2","customer_id":7,"customer_name":"Bu Ratna","device_name":"OLT-A","message":"The ONU was deleted"}],"more":$more,"counts":{"ONU_DELETED":1,"ONU_OFFLINE":4},"areas":["North","South"]}"""))
+        assertEquals("/api/alerts?state=open&limit=50", path())
+        give(more = true)
+        assertTrue(texts(app).toString(), texts(app).containsAll(listOf("Client without an ONU · Bu Ratna", "All kinds 5", "Client without an ONU 1", "ONU offline 4", "PPPoE disconnect 0", "Show more")))
+        tap(app, "Show more")
+        assertEquals("/api/alerts?state=open&limit=100", path())
+        tap(app, "Client without an ONU 1")
+        tap(app, "Open"); pick("All")
+        tap(app, "All areas"); assertEquals(listOf("All areas", "North", "South"), menu()); pick("South")
+        tap(app, "All devices"); pick("OLT-A")
+        tap(app, "Any time"); pick("Last 7 days")
+        assertEquals("/api/alerts?state=all&category=ONU_DELETED&area=South&device=olt%3A1&days=7&limit=50", path())
+        give()
+        tap(app, "Client without an ONU · Bu Ratna")
+        assertTrue(app.top is ClientScreen)
+        val gone = parseAlert(JSONObject("""{"id":1,"category":"ONU_DELETED","message":"m","device_type":"olt","device_id":"1:10.2"}"""))
+        assertTrue("client deleted too: the OLT, not an ONU that is gone", alertPage(app, gone) is OltScreen)
     }
 
     @Test fun anAlertOpensWhatItIsAbout() {

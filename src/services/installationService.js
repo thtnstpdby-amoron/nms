@@ -12,6 +12,7 @@ const { TEMPLATES, templateForSerial } = require('../olt/ssh/onuRegisterTemplate
 const { decrypt } = require('../utils/crypto.js');
 const profiles = require('./registrationProfileService.js');
 const assets = require('./ftthAssetService.js');
+const { settleClientAlerts } = require('./notificationService.js');
 const logger = require('../utils/logger.js');
 
 class Refusal extends Error {
@@ -148,6 +149,7 @@ function createInstallationService({ oltStore }) {
                                 service_status = CASE WHEN service_status = 'not_started' THEN 'active' ELSE service_status END, updated_at = now() WHERE id = $1`, [c.id, onuIndex, serial]);
                     await tx.audit({ session, action: 'BIND_CUSTOMER_ONU', targetType: 'customer', targetId: c.id, detail: { oltId: olt.id, code: c.customer_code, onuIndex, serial, jobId: job.id } });
                 });
+                await settleClientAlerts();
             } catch (err) {
                 linked = false;
                 logger.error('INSTALL', `ONU ${serial} (${onuIndex}) is registered on ${olt.name} but was not linked to client ${c.customer_code}: ${err.message}`);

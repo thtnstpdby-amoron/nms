@@ -74,6 +74,7 @@ export function getStatusColor(status) {
 }
 
 const NOTIFICATION_CATEGORY_LABEL = {
+    ONU_DELETED: 'Client without an ONU',
     PPPOE_DISCONNECT: 'PPPoE Disconnect',
     ONU_OFFLINE: 'Client device offline',
     ONU_WEAK_SIGNAL: 'Weak signal',

@@ -215,8 +215,8 @@ fun Screen.oltCard(o: Olt): View {
 
 fun Screen.alertRow(a: Alert): Row {
     val colors = app.ui.colors
-    val icon = when (a.category) { "PPPOE_DISCONNECT" -> R.drawable.ic_user_x; "ONU_OFFLINE" -> R.drawable.ic_onu; "ONU_WEAK_SIGNAL" -> R.drawable.ic_signal; "ROUTER_DISCONNECT" -> R.drawable.ic_router; else -> R.drawable.ic_olt }
-    return Row(listOfNotNull(categoryLabel(a.category), a.device).joinToString(" · "), a.message + "\n" + Format.ago(a.at) + if (a.resolved) " · " + tr("Resolved") else "",
+    val icon = when (a.category) { "PPPOE_DISCONNECT" -> R.drawable.ic_user_x; "ONU_DELETED" -> R.drawable.ic_unplug; "ONU_OFFLINE" -> R.drawable.ic_onu; "ONU_WEAK_SIGNAL" -> R.drawable.ic_signal; "ROUTER_DISCONNECT" -> R.drawable.ic_router; else -> R.drawable.ic_olt }
+    return Row(listOfNotNull(categoryLabel(a.category), a.customer ?: a.device).joinToString(" · "), a.message + "\n" + Format.ago(a.at) + if (a.resolved) " · " + tr("Resolved") else "",
         tone = if (a.resolved) colors.success else if (a.category == "ONU_WEAK_SIGNAL") colors.warning else colors.danger, icon = icon, strong = !a.read) {
         app.live?.markRead(a)
         AlertService.dismiss(app, a)
@@ -231,7 +231,7 @@ fun alertPage(app: MainActivity, a: Alert): Screen {
     return when {
         a.customerId != null && Roles.canSeeClients(role) -> ClientScreen(app, a.customerId, tr("Client"))
         a.onuOltId != null && a.onuIndex != null && Roles.hasOltAccess(role) -> OnuScreen(app, a.onuOltId, a.onuIndex, "ONU")
-        device != null && a.deviceType == "olt" && Roles.hasOltAccess(role) -> OltScreen(app, device, a.device ?: "OLT")
+        device != null && a.deviceType == "olt" && Roles.hasOltAccess(role) -> OltScreen(app, device.substringBefore(':'), a.device ?: "OLT")
         device != null && a.deviceType == "router" && Roles.canSeeRouters(role) -> if (a.pppoeUser != null) PppoeScreen(app, device, a.pppoeUser) else RouterScreen(app, device, a.device ?: "Router")
         else -> AlertScreen(app, a)
     }
@@ -251,11 +251,11 @@ class AlertScreen(app: MainActivity, private val first: Alert) : PageScreen(app,
         jobAction(app)?.let { job ->
             add(ui.button(job.label, Style.PRIMARY, R.drawable.ic_list) {
                 val id = a.customerId ?: return@button job.onClick(it)
-                jobForm(app, json("customerId" to id, "customer" to (c?.str("name") ?: a.device), "title" to categoryLabel(a.category), "description" to a.message, "priority" to if (c?.deviceState == "los") "urgent" else "normal"))
+                jobForm(app, json("customerId" to id, "customer" to (c?.str("name") ?: a.device), "type" to if (a.category == "ONU_DELETED") "installation" else null, "title" to if (a.category == "ONU_DELETED") tr("New ONU") else categoryLabel(a.category), "description" to a.message, "priority" to if (c?.deviceState == "los") "urgent" else "normal"))
             })
         }
-        val olt = live.olts?.find { a.deviceType == "olt" && (it.id == a.deviceId || a.deviceId?.startsWith(it.id + ":") == true) }
-        val onu = olt?.let { a.deviceId?.removePrefix(it.id)?.removePrefix(":") }.orEmpty()
+        val olt = live.olts?.find { a.deviceType == "olt" && (it.id == a.deviceId?.substringBefore(':')) }
+        val onu = a.onuIndex.orEmpty()
         val router = live.routers?.find { it.id == a.deviceId }.takeIf { a.deviceType == "router" }
         val rows = listOfNotNull(
             a.customerId?.let { id -> if (c != null) clientRow(c) else Row(tr("Client"), icon = R.drawable.ic_user) { app.push(ClientScreen(app, id, tr("Client"))) } },
@@ -263,30 +263,85 @@ class AlertScreen(app: MainActivity, private val first: Alert) : PageScreen(app,
             olt?.let { o -> Row(o.name, "OLT", statusLabel(o.status), colors.status(o.status), icon = R.drawable.ic_olt, pill = true) { app.push(OltScreen(app, o.id, o.name)) } },
             router?.takeIf { Roles.canSeeRouters(role) }?.let { r -> Row(r.name, "Router", statusLabel(r.status), colors.status(r.status), icon = R.drawable.ic_router, pill = true) { app.push(RouterScreen(app, r.id, r.name)) } })
         if (rows.isNotEmpty()) add(group(rows))
-        if (a.deviceType == "olt" && onu.isNotEmpty() && a.customerId == null) add(ui.note(tr("This device has no client yet. Add one on the Clients page, then a job can be about that client."), colors.muted))
+        if (a.deviceType == "olt" && a.onuIndex != null && a.customerId == null) add(ui.note(tr("This device has no client yet. Add one on the Clients page, then a job can be about that client."), colors.muted))
     }
 }
 
+/** All alerts the server keeps. It does the filtering; the live list only tells when something changed. */
 class AlertsScreen(app: MainActivity) : ListScreen(app, tr("Alerts")) {
-    private var activeOnly = false
+    private var state = "open"
     private var kind: String? = null
+    private var area: String? = null
+    private var device: Pair<String, String>? = null      // "olt:<id>" to its name
+    private var days = 0
+    private var query = ""
+    private var limit = PAGE
+    private var version = 0
+    private var seen: List<Alert> = live.alerts
     private val chips by lazy { FrameLayout(app) }
+    private val data = Data { val wanted = path(); api("GET", wanted.substringBefore('#')).put("for", wanted) }
 
-    override fun refresh() { live.send("get-notifications") }
+    private fun path() = "/api/alerts?" + listOfNotNull("state" to state, kind?.let { "category" to it }, area?.let { "area" to it }, device?.let { "device" to it.first },
+        ("days" to "$days").takeIf { days > 0 }, ("q" to query.trim()).takeIf { query.isNotBlank() }, "limit" to "$limit").joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") } + "#$version"
+
+    override fun refresh() { live.send("get-notifications"); data.load() }
     override fun actions() = listOf(Action(R.drawable.ic_check_circle, tr("Mark all as read")) {
         app.background({ api("POST", "/api/device-notifications/mark-all-read") }) { refresh() }
     })
-    override fun header(): View = ui.column(chips).also { drawChips() }
+    override fun header(): View = ui.column(ui.search(tr("Client, ONU, message…")) { query = it; limit = PAGE; update() }, chips, gap = 10).also { drawChips() }
+
+    private fun stateLabel(s: String) = when (s) { "open" -> tr("Open"); "closed" -> tr("Closed"); "unread" -> tr("Unread"); else -> tr("All") }
+    private fun daysLabel(d: Int) = when (d) { 0 -> tr("Any time"); 1 -> tr("Last 24 hours"); else -> tr("Last %d days", d) }
+
     private fun drawChips() {
+        fun choose(v: View, items: List<Item>) { ui.menu(v, items) }
+        fun set(change: () -> Unit) { change(); limit = PAGE; drawChips(); update() }
+        fun <T> items(all: List<T>, now: T, label: (T) -> String, pick: (T) -> Unit) = all.map { x -> Item(label(x), selected = x == now) { set { pick(x) } } }
+        val value = data.value
+        val counts = value?.optJSONObject("counts")
+        val total = counts?.keys()?.asSequence()?.sumOf { counts.optInt(it) }
+        val areas = listOf<String?>(null) + (value?.optJSONArray("areas").strings() + listOfNotNull(area)).distinct()
+        val devices = listOf<Pair<String, String>?>(null) + live.olts.orEmpty().map { "olt:${it.id}" to it.name } + (if (Roles.canSeeRouters(role)) live.routers.orEmpty() else emptyList()).map { "router:${it.id}" to it.name }
         chips.removeAllViews()
-        chips.addView(ui.chips(listOf(ui.chip(tr("All"), !activeOnly) { activeOnly = false; drawChips(); update() }, ui.chip(tr("Active"), activeOnly) { activeOnly = true; drawChips(); update() })
-            + listOf("ONU_WEAK_SIGNAL", "ONU_OFFLINE", "OLT_DISCONNECT", "ROUTER_DISCONNECT").map { k -> ui.chip(categoryLabel(k), kind == k) { kind = if (kind == k) null else k; drawChips(); update() } }))
+        chips.addView(ui.column(
+            ui.chips(listOf(
+                ui.chip(stateLabel(state), true, chevron = true) { v -> choose(v, items(STATES, state, ::stateLabel) { state = it }) },
+                ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> choose(v, items(areas, area, { it ?: tr("All areas") }) { area = it }) },
+                ui.chip(device?.second ?: tr("All devices"), device != null, chevron = true) { v -> choose(v, items(devices, device, { it?.second ?: tr("All devices") }) { device = it }) },
+                ui.chip(daysLabel(days), days > 0, chevron = true) { v -> choose(v, items(listOf(0, 1, 7, 30), days, ::daysLabel) { days = it }) })),
+            ui.chips((listOf<String?>(null) + KINDS).map { k ->
+                val n = if (k == null) total else counts?.optInt(k)
+                ui.chip((k?.let(::categoryLabel) ?: tr("All kinds")) + (n?.let { " $it" } ?: ""), kind == k) { set { kind = k } }
+            }), gap = 8))
     }
 
-    private fun shown() = live.alerts.filter { (!activeOnly || !it.resolved) && (kind == null || it.category == kind) }
-    override fun statusKey() = shown().isEmpty()
-    override fun placeholder() = if (shown().isEmpty()) ui.empty(tr("No alerts"), tr("Everything looks fine."), R.drawable.ic_check_circle) else null
-    override fun rows() = shown().map { alertRow(it) }
+    private var chipsFor: Any? = null
+    override fun update() {
+        if (live.alerts !== seen) { seen = live.alerts; version++ }
+        val value = data.value
+        // The filters or the alerts changed since this answer was asked for. After an error it waits for the next refresh.
+        if (value != null && data.error == null && value.optString("for") != path()) data.load()
+        if (chipsFor !== value) { chipsFor = value; drawChips() }
+        super.update()
+    }
+
+    private val filtered get() = state != "open" || kind != null || area != null || device != null || days > 0 || query.isNotBlank()
+    override fun statusKey() = listOf(data.state, filtered)
+    override fun placeholder() = data.placeholder() ?: when {
+        data.error != null -> ui.note(tr("This list may be old: %s", data.error), colors.warning)
+        data.value?.optJSONArray("alerts")?.length() != 0 -> null
+        filtered -> ui.empty(tr("Nothing found"), icon = R.drawable.ic_bell)
+        else -> ui.empty(tr("No alerts"), tr("Everything looks fine."), R.drawable.ic_check_circle)
+    }
+    override fun rows() = data.value?.optJSONArray("alerts").map(::parseAlert).map { alertRow(it) } +
+        listOfNotNull(Row(tr("Show more"), icon = R.drawable.ic_plus) { limit += PAGE; update() }.takeIf { data.value?.optBoolean("more") == true && limit < MOST })
+
+    private companion object {
+        const val PAGE = 50
+        const val MOST = 500
+        val STATES = listOf("open", "closed", "unread", "all")
+        val KINDS = listOf("ONU_DELETED", "ONU_OFFLINE", "ONU_WEAK_SIGNAL", "OLT_DISCONNECT", "ROUTER_DISCONNECT", "PPPOE_DISCONNECT")
+    }
 }
 
 class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {

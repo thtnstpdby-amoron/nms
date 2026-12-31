@@ -491,10 +491,12 @@ module.exports = function (activeOltConnections, broadcastOltState) {
             // ONUs this NMS has just removed stay out of the list even if the
             // OLT still reports them for a moment (see removedOnus.js).
             const polled = conn.poller.getOnus();
+            const before = removedOnus.filter(olt.id, conn.onus);
+            if (before !== conn.onus) for (const o of conn.onus) if (removedOnus.isHidden(olt.id, o.index)) onuDebouncer.clear(onuKey(olt.id, o.index));    // deleted on purpose: not "offline"
             removedOnus.reconcile(olt.id, polled);
             const onus = removedOnus.filter(olt.id, polled);
 
-            await trackOnuStatus(olt, conn.onus, onus);
+            await trackOnuStatus(olt, before, onus);
             await weakSignal.check(olt, onus);
 
             conn.onus = onus;
