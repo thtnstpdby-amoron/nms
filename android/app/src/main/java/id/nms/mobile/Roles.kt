@@ -41,6 +41,7 @@ object Roles {
     fun canOpenOnuWeb(role: String) = canSeeAlerts(role)
 
     fun canSeeClients(role: String) = role in listOf(SUPER_ADMIN, ADMIN, LEAD_TECHNICIAN, TECHNICIAN)
+    fun canEditClients(role: String) = role == SUPER_ADMIN || role == ADMIN || role == LEAD_TECHNICIAN
     fun canManagePlans(role: String) = role == SUPER_ADMIN || role == ADMIN
 
     /** Jobs (beta). */

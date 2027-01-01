@@ -15,6 +15,7 @@ const { check } = require('../olt/ssh/zteConfig.js');
 const OTB_TYPES = ['odpd', 'rack_mount', 'wall_mount', 'pole_mount', 'outdoor_cabinet', 'joint_closure', 'other'];
 const POINT_KINDS = ['closure', 'pole', 'pop', 'slack', 'other'];
 const CABLE_ENDS = ['otb', 'odc', 'odp', 'point'];
+const COLORS = ['blue', 'orange', 'green', 'brown', 'grey', 'white', 'red', 'black', 'yellow', 'violet', 'pink', 'aqua'];
 const ASSET_STATUSES = ['planned', 'active', 'maintenance', 'decommissioned'];
 const INSTALLATION_STATUSES = ['survey', 'waiting_installation', 'ready_to_install', 'installed', 'active', 'inactive'];
 const SERVICE_STATUSES = ['not_started', 'active', 'suspended', 'terminated'];
@@ -130,16 +131,28 @@ function cableEnd(b, key, label) {
     return { [`${key}_kind`]: m[1], [`${key}_id`]: Number(m[2]) };
 }
 
-// The line itself comes from the map file; the rest can be edited.
-function parseCable(body) {
-    return run(body, true, [
-        f('name', (b) => ({ name: text(b, 'name', 'Name', { required: true, max: 128 }) })),
+// The path is checked by cableService.js.
+function parseCable(body, { partial = true } = {}) {
+    return run(body, partial, [
+        f('name', (b) => ({ name: text(b, 'name', 'Name', { required: partial, max: 128 }) })),
         f('cableType', (b) => ({ cable_type: text(b, 'cableType', 'Cable type', { max: 64 }) })),
-        f('coreCount', (b) => ({ core_count: int(b, 'coreCount', 'Cores', { min: 1, max: 1000 }) })),
+        f('coreCount', (b) => ({ core_count: int(b, 'coreCount', 'Cores', { min: 1, max: 1000, required: !partial }) })),
         f('from', (b) => cableEnd(b, 'from', 'From')),
         f('to', (b) => cableEnd(b, 'to', 'To')),
         f('notes', (b) => ({ notes: text(b, 'notes', 'Notes', { max: 4000 }) })),
     ]);
+}
+
+// One core of a cable. The ends are checked by cableService.js.
+function parseCore(body) {
+    const r = run(body, true, [
+        f('number', (b) => ({ number: int(b, 'number', 'Core number', { min: 1, max: 9999, required: true }) })),
+        f('tube', (b) => ({ tube: int(b, 'tube', 'Tube', { min: 1, max: 100 }) })),
+        f('color', (b) => ({ color: oneOf(b, 'color', 'Colour', COLORS) })),
+        f('port', (b) => ({ port: int(b, 'port', 'Port', { min: 1, max: 1024 }) })),
+        f('notes', (b) => ({ notes: text(b, 'notes', 'Notes', { max: 500 }) })),
+    ]);
+    return r.ok && r.value.color === null ? { ok: false, field: 'color', error: 'Choose a colour.' } : r;
 }
 
 function parseOtb(body, { partial = false } = {}) {
@@ -273,7 +286,7 @@ function parseNearest(query) {
 }
 
 module.exports = {
-    POINT_KINDS, CABLE_ENDS, parsePoint, parseCable,
+    POINT_KINDS, CABLE_ENDS, parsePoint, parseCable, parseCore,
     OTB_TYPES, ASSET_STATUSES, INSTALLATION_STATUSES, SERVICE_STATUSES, SEARCH_RADII, SPLITTER_PORTS, PHONE_RE, BILLING_FIELDS, NETWORK_FIELDS,
     parseOtb, parseOdc, parseOdp, parseCustomer, parseNearest,
 };

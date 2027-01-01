@@ -22,6 +22,7 @@
 const express = require('express');
 const { requireApiAuth } = require('../authMiddleware.js');
 const { canSeeJobs, canAssignJobs, canRequestJobs, JOB_WORKERS } = require('../../utils/roles.js');
+const { imageType } = require('../../utils/imageType.js');
 const authService = require('../../services/authService.js');
 const jobs = require('../../services/jobService.js');
 const assets = require('../../services/ftthAssetService.js');
@@ -34,14 +35,6 @@ const MAX_TEAM = 20;
 const MAX_PHOTO = '4mb';
 const isDay = (v) => /^20\d{2}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
 const isId = (v) => Number.isInteger(v) && v > 0 && v <= 2147483647;
-
-/** The type by the first bytes: what the sender says is not proof. */
-function imageType(b) {
-    if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-    if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-    if (b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
-    return null;
-}
 
 function createJobsRouter({ customers, installations, oltExists }) {
     const router = express.Router();

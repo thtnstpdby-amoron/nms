@@ -28,7 +28,8 @@ const ftthSchema = require('../../services/ftthSchema.js');
 const svc = require('../../services/ftthAssetService.js');
 const V = require('../../services/ftthValidation.js');
 const { describeFtthError } = require('../ftthConflicts.js');
-const { canEditCustomers, canManageBilling, canSeeCustomers, isSuperAdmin, inScopeOfAny } = require('../../utils/roles.js');
+const { canEditCustomers, canManageBilling, canSeeCustomers, isSuperAdmin, inScope } = require('../../utils/roles.js');
+const { scopeFor } = require('../../services/popScope.js');
 const { buildLiveSnapshot } = require('../../services/ftthLiveStatus.js');
 // Activity rows are committed together with the change; afterwards they are
 // pushed to open browser sessions like logActivity() does.
@@ -76,11 +77,12 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         return olt;
     }
 
-    // Boxes of the network: visible with one of their OLTs, or without any OLT.
-    const seesFor = (session) => (oltIds) => inScopeOfAny(session, oltIds, oltStore.findOlt);
+    // Boxes of the network: for the POP area of the area they are in (popScope.js).
+    const withScope = async (req, res, next) => { try { req.scope = await scopeFor(req.session, oltStore); next(); } catch (err) { next(err); } };
+    const mineOf = (session, oltIds) => oltIds.filter(id => inScope(session, oltStore.findOlt(id)));
 
     // OLTs of other areas are not named.
-    const onlyMine = (session, box) => box && { ...box, oltIds: box.oltIds.filter(id => seesFor(session)([id])) };
+    const onlyMine = (session, box) => box && { ...box, oltIds: mineOf(session, box.oltIds) };
 
     // The OLT a new or changed box is given to; null: none (it follows the clients).
     function chosenOlt(req, res) {
@@ -103,7 +105,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
             try {
                 const row = await loader(id);
                 if (!row) return res.status(404).json({ error: `${label} not found.` });
-                if (!seesFor(req.session)(await svc.oltsOf(kind, id))) return res.status(403).json({ error: `You do not have access to this ${label}.` });
+                if (!req.scope.sees(row.area_id, row.olt_id)) return res.status(403).json({ error: `You do not have access to this ${label}.` });
                 req.asset = row;
                 next();
             } catch (err) { next(err); }
@@ -167,12 +169,12 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
     const bad = (res, r) => res.status(400).json({ error: r.error, code: 'INVALID', details: { field: r.field } });
 
     router.use(['/olts/:oltId/otbs', '/otbs', '/olts/:oltId/odcs', '/odcs', '/olts/:oltId/customers', '/customers',
-        '/odps/:id/ports', '/olts/:oltId/onu-options', '/olts/:oltId/nearest-odps'], requireApiAuth, requireSchema);
+        '/odps/:id/ports', '/olts/:oltId/onu-options', '/olts/:oltId/nearest-odps'], requireApiAuth, requireSchema, withScope);
 
     /* ------------------------------------------------------------ OTB */
     router.get('/olts/:oltId/otbs', async (req, res, next) => {
         if (!loadOlt(req.params.oltId, req, res)) return;
-        try { res.json({ otbs: await svc.listOtbs(req.params.oltId) }); } catch (err) { next(err); }
+        try { res.json({ otbs: (await svc.listOtbs(req.params.oltId)).filter(b => req.scope.sees(b.areaId, b.oltId)) }); } catch (err) { next(err); }
     });
 
     router.post(['/olts/:oltId/otbs', '/otbs'], requireEditor, async (req, res) => {
@@ -182,7 +184,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         if (!v.ok) return bad(res, v);
         await write(req, res, {
             kind: 'otb', op: 'create', action: 'CREATE_OTB', status: 201, ctx: { oltId: olt.id, code: v.value.code },
-            run: () => svc.createOtb(olt.id, v.value, { oltExists, session: req.session }),
+            run: () => svc.createOtb(olt.id, v.value, { oltExists, session: req.session, scope: req.scope }),
             out: (otb) => ({ otb: onlyMine(req.session, otb) }),
         });
     });
@@ -201,7 +203,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         }
         await write(req, res, {
             kind: 'otb', op: 'update', action: 'EDIT_OTB', targetId: req.asset.id, ctx: { oltId: req.asset.olt_id, code: v.value.code ?? req.asset.code },
-            run: () => svc.updateOtb(req.asset.id, v.value, { oltExists, session: req.session }),
+            run: () => svc.updateOtb(req.asset.id, v.value, { oltExists, session: req.session, scope: req.scope }),
             out: (otb) => ({ otb: onlyMine(req.session, otb) }),
         });
     });
@@ -216,7 +218,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
     /* ------------------------------------------------------------ ODC */
     router.get('/olts/:oltId/odcs', async (req, res, next) => {
         if (!loadOlt(req.params.oltId, req, res)) return;
-        try { res.json({ odcs: await svc.listOdcs(req.params.oltId) }); } catch (err) { next(err); }
+        try { res.json({ odcs: (await svc.listOdcs(req.params.oltId)).filter(b => req.scope.sees(b.areaId, b.oltId)) }); } catch (err) { next(err); }
     });
 
     router.post(['/olts/:oltId/odcs', '/odcs'], requireEditor, async (req, res) => {
@@ -226,7 +228,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         if (!v.ok) return bad(res, v);
         await write(req, res, {
             kind: 'odc', op: 'create', action: 'CREATE_ODC', status: 201, ctx: { oltId: olt.id, code: v.value.code },
-            run: () => svc.createOdc(olt.id, v.value, { oltExists, session: req.session, sees: seesFor(req.session) }),
+            run: () => svc.createOdc(olt.id, v.value, { oltExists, session: req.session, scope: req.scope }),
             out: (odc) => ({ odc: onlyMine(req.session, odc) }),
         });
     });
@@ -245,7 +247,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         }
         await write(req, res, {
             kind: 'odc', op: 'update', action: 'EDIT_ODC', targetId: req.asset.id, ctx: { oltId: req.asset.olt_id, code: v.value.code ?? req.asset.code },
-            run: () => svc.updateOdc(req.asset.id, v.value, { oltExists, session: req.session, sees: seesFor(req.session) }),
+            run: () => svc.updateOdc(req.asset.id, v.value, { oltExists, session: req.session, scope: req.scope }),
             out: (odc) => ({ odc: onlyMine(req.session, odc) }),
         });
     });
@@ -271,7 +273,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         await write(req, res, {
             kind: 'customer', op: 'create', action: 'CREATE_CUSTOMER', status: 201,
             ctx: { oltId: olt.id, customerCode: v.value.customer_code, odpId: v.value.odp_id, port: v.value.odp_port, onuIndex: v.value.onu_index },
-            run: () => svc.createCustomer(olt.id, v.value, { oltExists, session: req.session, sees: seesFor(req.session), serialFor }),
+            run: () => svc.createCustomer(olt.id, v.value, { oltExists, session: req.session, scope: req.scope, serialFor }),
             out: (customer) => ({ customer: shown(req.session, customer) }),
         });
     });
@@ -286,7 +288,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         await write(req, res, {
             kind: 'customer', op: 'update', action: 'EDIT_CUSTOMER', targetId: req.asset.id,
             ctx: { oltId: req.asset.olt_id, customerCode: v.value.customer_code ?? req.asset.customer_code },
-            run: () => svc.updateCustomer(req.asset.id, v.value, { oltExists, session: req.session, sees: seesFor(req.session), serialFor }),
+            run: () => svc.updateCustomer(req.asset.id, v.value, { oltExists, session: req.session, scope: req.scope, serialFor }),
             out: (customer) => ({ customer: shown(req.session, customer) }),
         });
     });
@@ -305,8 +307,8 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         try {
             const ports = await svc.getOdpPorts(id);
             if (!ports) return res.status(404).json({ error: 'ODP not found.' });
-            if (!seesFor(req.session)(ports.odp.oltIds)) return res.status(403).json({ error: 'You do not have access to this ODP.' });
-            ports.odp.oltIds = ports.odp.oltIds.filter(id => seesFor(req.session)([id]));
+            if (!req.scope.sees(ports.odp.areaId)) return res.status(403).json({ error: 'You do not have access to this ODP.' });
+            ports.odp.oltIds = mineOf(req.session, ports.odp.oltIds);
             res.json(ports);
         } catch (err) { next(err); }
     });
@@ -334,7 +336,7 @@ function createFtthAssetRouter({ oltStore, getOltConnection = () => undefined, c
         if (!v.ok) return bad(res, v);
         const customerId = req.query.customerId ? parseId(req.query.customerId) : null;
         try {
-            res.json(await svc.nearestOdps(olt.id, { ...v.value, customerId }));
+            res.json(await svc.nearestOdps(olt.id, { ...v.value, customerId, scope: req.scope }));
         } catch (err) { next(err); }
     });
 

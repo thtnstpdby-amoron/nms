@@ -24,7 +24,7 @@ class RoutersScreen(app: MainActivity) : PageScreen(app, tr("Routers")) {
     }
 }
 
-fun areaField(value: String, areas: List<String>) = Field("area", tr("Area"), Kind.SELECT, value, areas.map { Option(it) }, required = true)
+fun areaField(value: String, areas: List<String>) = Field("area", tr("POP area"), Kind.SELECT, value, areas.map { Option(it) }, required = true)
 
 private fun FormScreen.loadAreas() = app.background({ Api.call(app.session!!, "GET", "/api/areas").optJSONArray("areas").strings() }) { form.options("area", it.map { a -> Option(a) }) }
 

@@ -35,7 +35,7 @@ export function renderUsersPage({ appView }) {
         <div class="page">
             ${pageHeader({
                 title: 'Users',
-                subtitle: 'Accounts, roles and the areas each user can see. There can be several SA(HAL) users.',
+                subtitle: 'Accounts, roles and the POP areas each user can see. There can be several SA(HAL) users.',
                 backId: 'btn-back-dashboard',
                 backLabel: 'Back to overview',
                 actions: `<button id="btn-add-user" type="button" class="btn btn-primary">${icon('plus')}Add user</button>`
@@ -44,7 +44,7 @@ export function renderUsersPage({ appView }) {
             <section class="card">
             <div class="table-container">
                 <table class="data-table">
-                    <thead><tr><th>Username</th><th>Role</th><th>Areas</th><th>Created</th><th class="align-right">Actions</th></tr></thead>
+                    <thead><tr><th>Username</th><th>Role</th><th>POP areas</th><th>Created</th><th class="align-right">Actions</th></tr></thead>
                     <tbody id="users-table-body"></tbody>
                 </table>
             </div>
@@ -59,7 +59,7 @@ export function renderUsersPage({ appView }) {
     const showError = (message = '') => { errorEl.textContent = message; };
 
     const areaSummary = (user) => {
-        if (user.role === SUPER_ADMIN_ROLE) return '<span class="text-small text-muted">All areas</span>';
+        if (user.role === SUPER_ADMIN_ROLE) return '<span class="text-small text-muted">All POP areas</span>';
         if (!user.areas || user.areas.length === 0) return '<span class="text-small text-muted">None assigned</span>';
         return `<span class="text-small">${user.areas.map(escapeHtml).join(', ')}</span>`;
     };
@@ -121,7 +121,7 @@ export function renderUsersPage({ appView }) {
 
         if (!isEditingSelf) {
             fields.push({
-                id: 'user-areas', label: 'Assigned Areas (SA(HAL) always sees every area)', type: 'checkbox-group',
+                id: 'user-areas', label: 'POP areas (SA(HAL) always sees all of them)', type: 'checkbox-group',
                 options: areaOptions.map(a => ({ value: a, label: a })),
                 value: user?.areas || [],
             });

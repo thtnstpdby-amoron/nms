@@ -117,7 +117,7 @@ fun decodePicture(data: ByteArray, side: Int): Bitmap? {
 fun Screen.photoView(path: String, f: JSONObject, onDelete: (() -> Unit)? = null): View {
     val ui = app.ui
     val s = app.session!!
-    val key = "${s.server} ${f.optLong("id")}"
+    val key = s.server + path
     val view = ImageView(app).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.colors.field, 12); clipToOutline = true; contentDescription = tr("Photo from %s", f.optString("uploader")); minimumHeight = ui.dp(104) }
     val now = PICTURES.get(key)
     if (now != null) view.setImageBitmap(now) else app.background({ decodePicture(Api.bytes(s, path), 1000) ?: throw ApiException(-1, "") }, onError = { true }) { PICTURES.put(key, it); view.setImageBitmap(it) }

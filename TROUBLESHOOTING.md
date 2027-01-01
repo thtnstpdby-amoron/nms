@@ -117,6 +117,12 @@ If something isn't covered here, the most useful first step is almost always
 backend logs the specific OLT/CLI/SNMP error rather than a generic failure
 message in nearly every code path touched or added this round.
 
+## The map is empty for a user after an update (v2.4.0 and later)
+
+Every area of the map belongs to a POP area, and a user sees only the own ones.
+Areas of an OLT have the POP area of that OLT already. The others are seen only by SA(HAL)
+until they are assigned: **POP areas** in the menu, part "Areas of the map".
+
 ## The update from the web page does not run
 
 - "Updating from here is not turned on": run `nms web-update on` on the server, as root.

@@ -4,7 +4,9 @@
 // Every write of the map page goes through this module:
 //   /api/ftth/...                    OTB, ODC, customers (FTTH log)
 //   /api/topology/areas/:id/odps     add ODP (existing Topology route)
-//   /api/topology/odps/:id           edit ODP / its ODC link (existing route)
+//   /api/topology/odps/:id           edit ODP (existing route)
+//   /api/ftth/odps/:id/feed          where an ODP gets its signal from: box, port, core
+//   /api/ftth/cables, /cores, /routes   cables, their cores and their way
 // The server checks permissions, capacity and conflicts again; refusals are
 // shown with the server's own sentence (conflictNotice).
 //
@@ -23,7 +25,7 @@ import {
     SEARCH_RADII, DEFAULT_RADIUS, OTB_TYPES, ASSET_STATUS, INSTALLATION_STATUS, SERVICE_STATUS,
     formatDistance, radiusLabel, capacityText, capacityTone, splitCandidates, formPayload, changedOnly,
     portOptions, onuOdpWarning, OTB_FIELDS, ODC_FIELDS, ODP_FIELDS, CUSTOMER_FIELDS,
-    otbLabel, POINT_KINDS, pointLabel, POINT_FIELDS, CABLE_FIELDS
+    otbLabel, POINT_KINDS, pointLabel, POINT_FIELDS, CABLE_FIELDS, CORE_COLORS, colorName, coreDot, coreEnd, coreLabel, boxLabel, tubeOf, freeFeedPorts
 } from './ftthAssetModel.js';
 import { coordState, utilizationTone } from './ftthModel.js';
 import { HOP_LABEL, HOP_ICON, hopTitle, hopSub, traceSummary, locatedHops } from './ftthTraceModel.js';
@@ -87,7 +89,7 @@ function locationFields(item, what) {
 }
 
 /** What the user calls it. */
-const KIND_NAME = { otb: 'OTB', odc: 'ODC', odp: 'ODP', customer: 'client', point: 'point', cable: 'cable' };
+const KIND_NAME = { otb: 'OTB', odc: 'ODC', odp: 'ODP', customer: 'client', point: 'point', cable: 'cable', core: 'core' };
 const nameOf = (kind, item) => (kind === 'otb' ? otbLabel(item) : KIND_NAME[kind]);
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
@@ -97,7 +99,8 @@ const statusOptions = (map) => Object.entries(map).map(([k, m]) => [k, m.label])
 // ctx: {
 //   panel, canEdit(kind),
 //   data(oltId): { assets, odps, areas, olts, liveOnu(index) }: everything the user sees; liveOnu of that OLT,
-//   map: { pick(label, cb), cancelPick(), showCandidates(result, { chosenId, onPick }), chooseCandidate(id), clearCandidates(), centre() },
+//   pops: [{ id, name }]: the POP areas this user can choose,
+//   map: { route(options): the route editor, resolves true when saved; pick(label, cb), cancelPick(), showCandidates(result, { chosenId, onPick }), chooseCandidate(id), clearCandidates(), centre() },
 //   onSaved({ kind, id, deleted }), onClose(), selectOdp(id), selectAsset(kind, id)
 // }
 export function createAssetPanel(ctx) {
@@ -151,6 +154,11 @@ export function createAssetPanel(ctx) {
             const item = (kind === 'point' ? assets.pointById : assets.cableById).get(id);
             view.item = item;
             show(!item ? errorHtml('Map', 'This item no longer exists.') : kind === 'point' ? pointDetail(item) : cableDetail(item));
+            if (!item || kind !== 'cable') return;
+            const r = await api('GET', `/api/ftth/cables/${enc(id)}`);
+            if (my !== token) return;
+            if (r.ok) { view.more = r.body; show(cableDetail(item, r.body)); }
+            else panel.querySelector('[data-role="cores"]').innerHTML = `<div class="ftth-note is-danger">${icon('alertCircle', { size: 14 })}<span>${esc(r.body?.error || 'The cores could not be loaded.')}</span></div>`;
             return;
         }
         const title = kind === 'otb' ? 'OTB' : kind === 'odc' ? 'ODC' : 'Client';
@@ -176,6 +184,7 @@ export function createAssetPanel(ctx) {
     // Which OLTs a box serves; its clients decide that.
     const oltLine = (x) => (!byOlt ? '' : `<dt>OLT</dt><dd>${x.oltIds?.length ? esc(x.oltIds.map(ctx.oltName).join(', ')) : '<span class="text-muted">None yet. The first client on it decides.</span>'}</dd>`);
     const areaLine = (x) => (x.areaName ? `<dt>Area</dt><dd>${esc(x.areaName)}</dd>` : '');
+    const isDrop = (c) => c.toKind === 'customer';
 
     function pointDetail(p) {
         const cables = ctx.data(null).assets.cables.filter(c => (c.fromKind === 'point' && c.fromId === p.id) || (c.toKind === 'point' && c.toId === p.id));
@@ -205,12 +214,15 @@ export function createAssetPanel(ctx) {
     const endLink = (kind, id) => {
         if (!kind) return '<span class="text-muted">Not known</span>';
         const label = ctx.boxName(kind, id);
+        if (kind === 'customer' && !ctx.data(null).assets.customerById.has(id)) return 'A client';
         return kind === 'odp' ? `<a href="#" data-goto-odp="${id}">${esc(label)}</a>` : `<a href="#" data-goto-asset="${kind}:${id}">${esc(label)}</a>`;
     };
 
-    function cableDetail(c) {
+    // more: the answer of GET /cables/:id, with the cores.
+    function cableDetail(c, more = null) {
+        const can = ctx.canEdit('cable');
         return `
-            ${head('link', c.name, 'Cable')}
+            ${head('link', c.name, isDrop(c) ? 'Drop core of a client' : 'Cable')}
             <dl class="ftth-kv">
                 <dt>Type</dt><dd>${val(c.cableType)}</dd>
                 <dt>Cores</dt><dd>${val(c.coreCount)}</dd>
@@ -220,8 +232,79 @@ export function createAssetPanel(ctx) {
                 ${c.notes ? `<dt>Notes</dt><dd class="ftth-pre">${esc(c.notes)}</dd>` : ''}
                 <dt>Updated</dt><dd>${esc(fmtDateTime(c.updatedAt))}</dd>
             </dl>
-            ${editActions('cable')}`;
+            ${can ? `<div class="ftth-detail-actions"><button type="button" class="btn btn-sm btn-primary" data-act="route">${icon('topology', { size: 14 })}Change the route</button></div>` : ''}
+            ${editActions('cable')}
+            <div data-role="cores">${!c.coreCount ? `<div class="ftth-section-title">Cores</div><div class="ftth-empty-list">The number of cores is not written down.${can ? ' Enter it in “Edit”.' : ''}</div>`
+                : more ? coresHtml(more.cores, can && !isDrop(c)) : '<div class="ftth-empty-list">Loading the cores…</div>'}</div>`;
     }
+
+    function coresHtml(cores, can) {
+        const used = cores.filter(k => !k.free).length;
+        let tube = null;
+        return `<div class="ftth-section-title">Cores <span class="ftth-count">${used} of ${cores.length} in use</span></div>
+            <div class="core-list">${cores.map(k => {
+                const title = k.tube !== tube && k.tube ? `<div class="core-tube">Tube ${k.tube}</div>` : '';
+                tube = k.tube;
+                const body = `<strong>${coreDot(k.color)}${k.number}</strong><span class="core-way">${k.from || k.to ? `${esc(coreEnd(k.from))} → ${k.to ? esc(coreEnd(k.to)) : 'free'}` : 'Free'}${k.notes ? `<br>${esc(k.notes)}` : ''}</span>`;
+                const label = `${esc(coreLabel(k))}${can ? ': edit' : ''}`;
+                return `${title}${can ? `<button type="button" class="core-row${k.free ? ' is-free' : ''}" data-core="${k.id}" title="${label}">${body}</button>` : `<div class="core-row${k.free ? ' is-free' : ''}" title="${label}">${body}</div>`}`;
+            }).join('')}</div>`;
+    }
+
+    /* -------------------------------------------------------------- the way of a cable */
+    const spotOf = (kind, id) => {
+        const { assets, odps } = ctx.data(null);
+        const x = kind === 'odp' ? odps.find(o => o.id === id) : { otb: assets.otbById, odc: assets.odcById, point: assets.pointById, customer: assets.customerById }[kind]?.get(id);
+        return x?.hasCoords ? [x.latitude, x.longitude] : null;
+    };
+    const ref = (text) => { const [kind, id] = String(text).split(':'); return { kind, id: Number(id) }; };
+    const note = (title, r) => toast({ title, message: r.body?.error || 'Try again.', tone: 'danger' });
+
+    /** A new cable: the possible ways, then the editor. Resolves with the cable, or null. */
+    async function drawCable({ from, to, ...cable }) {
+        const r = await api('POST', '/api/ftth/routes', { from, to });
+        if (!r.ok) { note('The cable is not drawn', r); return null; }
+        let made = null;
+        await ctx.map.route({
+            title: cable.name || `${cable.coreCount === 1 ? 'Drop core' : 'Cable'} ${r.body.from.name} – ${r.body.to.name}`, ...r.body, keep: [from, to],
+            save: async (path) => {
+                const s = await api('POST', '/api/ftth/cables', { from, to, path, ...cable });
+                if (!s.ok) throw new Error(s.body?.error || 'The cable could not be saved.');
+                made = s.body.cable;
+            }
+        });
+        if (made) toast({ title: 'Cable saved', message: made.name, tone: 'success' });
+        return made;
+    }
+
+    async function editRoute(c) {
+        const { assets } = ctx.data(null);
+        const end = (side) => { const kind = c[`${side}Kind`], id = c[`${side}Id`]; return kind && spotOf(kind, id) ? { name: ctx.boxName(kind, id), at: spotOf(kind, id) } : null; };
+        const keep = ['from', 'to'].filter(s => c[`${s}Kind`]).map(s => `${c[`${s}Kind`]}:${c[`${s}Id`]}`);
+        // Other ways can be proposed only between two known boxes.
+        const r = keep.length < 2 ? null : isDrop(c) ? await api('GET', `/api/customers/${c.toId}/drop`) : await api('POST', '/api/ftth/routes', { from: keep[0], to: keep[1] });
+        const saved = await ctx.map.route({
+            title: c.name, routes: r?.ok ? r.body.routes : [], current: c.path, span: r?.ok ? r.body.span : undefined, from: end('from'), to: end('to'), keep,
+            poles: assets.points.filter(p => p.kind === 'pole' && p.hasCoords).map(p => ({ id: p.id, at: [p.latitude, p.longitude] })), cables: assets.cables.filter(x => x.id !== c.id && x.path?.length > 1).map(x => x.path),
+            save: async (path) => { const s = await api('PUT', `/api/ftth/cables/${c.id}/path`, { path }); if (!s.ok) throw new Error(s.body?.error || 'The route could not be saved.'); }
+        });
+        if (saved) { toast({ title: 'Route saved', message: c.name, tone: 'success' }); await ctx.onSaved({ kind: 'cable', id: c.id }); }
+        ctx.selectAsset('cable', c.id);
+    }
+
+    /** The drop core of a client: proposed by the server, confirmed here. */
+    async function dropRoute(id, name) {
+        const r = await api('GET', `/api/customers/${enc(id)}/drop`);
+        if (!r.ok) { note('No drop core yet', r); return; }
+        const saved = await ctx.map.route({
+            title: `Drop core of ${name}`, ...r.body, keep: [`customer:${id}`, `odp:${r.body.from.id}`],
+            save: async (path) => { const s = await api('PUT', `/api/customers/${enc(id)}/drop`, { path }); if (!s.ok) throw new Error(s.body?.error || 'The drop core could not be saved.'); }
+        });
+        if (saved) { toast({ title: 'Drop core saved', message: name, tone: 'success' }); await ctx.onSaved({ kind: 'customer', id }); }
+        ctx.selectAsset('customer', id);
+    }
+    const canDraw = (c) => ctx.canEdit('cable') && c && spotOf('customer', c.id) && c.odpId && spotOf('odp', c.odpId);
+    const dropOf = (id) => ctx.data(null).assets.cables.find(c => isDrop(c) && c.toId === id) ?? null;
 
     function otbDetail(t) {
         const util = t.coreUtilization;
@@ -262,7 +345,7 @@ export function createAssetPanel(ctx) {
                 <dt>Address</dt><dd>${val(d.address)}</dd>
                 <dt>OTB / ODPD</dt><dd>${d.otbId ? `<a href="#" data-goto-asset="otb:${d.otbId}">${esc(d.otbCode)}</a> <span class="text-muted">${esc(d.otbName ?? '')}</span>` : '<span class="text-muted">Not linked</span>'}</dd>
                 <dt>Splitter</dt><dd>${val(d.splitterConfig)}</dd>
-                <dt>Output ports</dt><dd>${d.capacityPorts ? `${s.odpCount} / ${d.capacityPorts} used by ODPs <span class="ftth-row-pct is-${utilizationTone(s.outputUtilization)}">${s.outputUtilization}%</span>` : `${s.odpCount} ODP(s) <span class="text-muted">(capacity not recorded)</span>`}</dd>
+                <dt>Output ports</dt><dd>${d.capacityPorts ? `${s.odpCount} / ${d.capacityPorts} used by ODPs <span class="ftth-row-pct is-${utilizationTone(s.outputUtilization)}">${s.outputUtilization}%</span>` : `${s.odpCount} ODP(s) <span class="text-muted">(number of ports not recorded)</span>`}</dd>
                 <dt>ODP ports</dt><dd>${s.odpPortsTotal ? `${s.odpPortsUsed} / ${s.odpPortsTotal} in use${s.odpPortUtilization != null ? ` <span class="ftth-row-pct is-${utilizationTone(s.odpPortUtilization)}">${s.odpPortUtilization}%</span>` : ''}` : dash}${s.odpUnknownCapacity ? `<div class="field-hint">${s.odpUnknownCapacity} ODP(s) without splitter size are left out (${s.odpPortsUsedAll - s.odpPortsUsed} in use there).</div>` : ''}</dd>
                 ${d.description ? `<dt>Description</dt><dd>${esc(d.description)}</dd>` : ''}
                 ${d.notes ? `<dt>Notes</dt><dd class="ftth-pre">${esc(d.notes)}</dd>` : ''}
@@ -295,6 +378,7 @@ export function createAssetPanel(ctx) {
                 <dt>Address</dt><dd>${val(c.address)}</dd>
                 <dt>Location</dt><dd>${locText(c)}</dd>
                 <dt>ODP</dt><dd>${c.odpId ? `<a href="#" data-goto-odp="${c.odpId}">${esc(c.odpName)}</a>${c.odpPort ? ` · port ${esc(c.odpPort)}` : ' · <span class="text-muted">no port yet</span>'}` : '<span class="text-muted">Not chosen yet</span>'}</dd>
+                <dt>Drop core</dt><dd>${dropOf(c.id) ? `<a href="#" data-goto-asset="cable:${dropOf(c.id).id}">${esc(formatDistance(dropOf(c.id).lengthM))}</a>` : '<span class="text-muted">Not drawn yet</span>'}</dd>
                 <dt>ONU</dt><dd>${onuLine}</dd>
                 ${c.onuSerialSnapshot ? `<dt>ONU serial</dt><dd>${esc(c.onuSerialSnapshot)} <span class="text-muted">(when bound${c.onuBoundAt ? `, ${esc(fmtDateTime(c.onuBoundAt))}` : ''})</span></dd>` : ''}
                 <dt>Installed on</dt><dd>${val(c.installedOn)}</dd>
@@ -304,6 +388,7 @@ export function createAssetPanel(ctx) {
             ${ctx.canEdit('customer') ? `<div class="ftth-detail-actions">
                 <button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('pin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>
                 ${c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}
+                ${canDraw(c) ? `<button type="button" class="btn btn-sm" data-act="drop-route">${icon('topology', { size: 14 })}${dropOf(c.id) ? 'Drop core route' : 'Draw the drop core'}</button>` : ''}
             </div>` : ''}
             ${editActions('customer')}
             <div class="ftth-detail-actions">
@@ -411,7 +496,7 @@ export function createAssetPanel(ctx) {
 
     const section = (title, inner) => `<fieldset class="ftth-fieldset"><legend>${esc(title)}</legend><div class="form-grid">${inner}</div></fieldset>`;
 
-    const areaOptions = (areas) => [['', 'No area'], ...areas.map(a => [a.id, a.oltId ? `${a.name} — ${ctx.oltName(a.oltId)}` : a.name])];
+    const areaOptions = (areas) => [['', 'Area of the nearest ODP or ODC'], ...areas.map(a => [a.id, a.oltId ? `${a.name} — ${ctx.oltName(a.oltId)}` : a.name])];
     // A box normally follows its clients; an OLT can also be written down.
     const ownerFields = (x) => {
         const { areas, olts } = ctx.data(null);
@@ -435,24 +520,84 @@ export function createAssetPanel(ctx) {
         `, item ? 'Save' : 'Add'));
     }
 
-    function openCable(item) {
+    function openCable(item = null) {
         token++;
+        const c = item ?? {};
         view = { kind: 'cable', mode: 'form', item };
         const { assets, odps } = ctx.data(null);
         const group = (label, kind, rows, name) => (rows.length ? `<optgroup label="${label}">${rows.map(r => `<option value="${kind}:${r.id}">${esc(name(r))}</option>`).join('')}</optgroup>` : '');
         const boxes = `<option value="">Not known</option>${group('OTB / ODPD', 'otb', assets.otbs, r => r.code)}${group('ODC', 'odc', assets.odcs, r => r.code)}${group('ODP', 'odp', odps, r => r.name)}${group('Closures, servers and others', 'point', assets.points.filter(p => p.kind !== 'pole'), r => r.name)}${group('Poles', 'point', assets.points.filter(p => p.kind === 'pole'), r => r.name)}`;
         const end = (name) => `<select class="input-field" name="${name}" id="f-${name}">${boxes}</select>`;
-        show(formShell(`Edit ${item.name}`, 'Cable', 'link', `
+        const fixed = item && isDrop(item);
+        show(formShell(item ? `Edit ${item.name}` : 'Add cable', 'Cable', 'link', `
             ${section('Cable', `
-                ${field('name', 'Name', control('name', { value: item.name, max: 128, required: true }), { span2: true, required: true })}
-                ${field('cableType', 'Type', control('cableType', { value: item.cableType, max: 64, placeholder: 'e.g. ADSS 24C' }))}
-                ${field('coreCount', 'Cores', control('coreCount', { type: 'number', value: item.coreCount ?? '' }))}
-                ${field('from', 'From', end('from'), { span2: true })}
-                ${field('to', 'To', end('to'), { span2: true })}
-                ${field('notes', 'Notes', control('notes', { type: 'textarea', value: item.notes, max: 4000 }), { span2: true })}`)}
-            <div class="ftth-hint">This does not change to which ODC an ODP belongs. That is in “Edit ODP”.</div>
-        `, 'Save cable'));
-        for (const side of ['from', 'to']) if (item[`${side}Kind`]) panel.querySelector(`#f-${side}`).value = `${item[`${side}Kind`]}:${item[`${side}Id`]}`;
+                ${field('name', 'Name', control('name', { value: c.name, max: 128, required: !!item }), { span2: true, required: !!item, hint: item ? '' : 'Empty = the names of its two ends.' })}
+                ${field('cableType', 'Type', control('cableType', { value: c.cableType, max: 64, placeholder: 'e.g. ADSS 24C' }), { span2: !!fixed })}
+                ${fixed ? '' : `${field('coreCount', 'Cores', control('coreCount', { type: 'number', value: item ? c.coreCount ?? '' : 12, required: !item }), { required: !item })}
+                ${field('from', 'From', end('from'), { span2: true, required: !item })}
+                ${field('to', 'To', end('to'), { span2: true, required: !item })}`}
+                ${field('notes', 'Notes', control('notes', { type: 'textarea', value: c.notes, max: 4000 }), { span2: true })}`)}
+            <div class="ftth-hint">${fixed ? 'This is the drop core of a client: one core from the ODP to the house.' : item ? 'This does not change to which ODC an ODP belongs. That is in “Edit ODP”.' : 'Next you choose the way it goes on the map.'}</div>
+        `, item ? 'Save cable' : 'Next: the route'));
+        if (item && !fixed) for (const side of ['from', 'to']) if (item[`${side}Kind`]) panel.querySelector(`#f-${side}`).value = `${item[`${side}Kind`]}:${item[`${side}Id`]}`;
+    }
+
+    // One core: number, colour, where from and where to. joints: cores of
+    // other cables that meet this one in a box.
+    function openCore(core, cable, { boxes = [], joints = [] } = {}) {
+        token++;
+        view = { kind: 'core', mode: 'form', item: core, cable };
+        const box = (b) => [`${b.kind}:${b.id}`, boxLabel(b.kind, b.name)];
+        const opt = ([v, l], now, off = false) => `<option value="${esc(v)}"${v === now ? ' selected' : ''}${off ? ' disabled' : ''}>${esc(l)}</option>`;
+        const list = (now, own) => { const rows = boxes.map(box); if (own && !rows.some(r => r[0] === now)) rows.push(own); return rows.map(r => opt(r, now)).join(''); };
+        const from = core.from?.core ? `core:${core.from.core.id}` : core.from ? `${core.from.kind}:${core.from.id}` : '';
+        const to = core.to?.kind ? `${core.to.kind}:${core.to.id}` : '';
+        const goesOn = core.to?.core;
+        show(formShell(coreLabel(core), esc(cable.name), 'link', `
+            ${section('Core', `
+                ${field('number', 'Number', control('number', { type: 'number', value: core.number, required: true }), { required: true })}
+                ${field('tube', 'Tube', control('tube', { type: 'number', value: core.tube ?? '' }), { hint: 'Empty = the cable has no tubes.' })}
+                <div class="input-group span-2" data-field="color"><span class="input-label">Colour</span>
+                    <div class="core-pick">${Object.keys(CORE_COLORS).map(k => `<button type="button" data-color="${k}" class="${k === core.color ? 'is-chosen' : ''}" aria-pressed="${k === core.color}">${coreDot(k)}${colorName(k)}</button>`).join('')}</div>
+                    <input type="hidden" name="color" id="f-color" value="${esc(core.color)}"><span class="field-error" data-error-for="color" hidden></span></div>`)}
+            ${section('Connection', `
+                ${field('from', 'Comes from', `<select class="input-field" name="from" id="f-from">${opt(['', 'Not written down'], from)}
+                    ${list(from, core.from && !core.from.core ? [from, coreEnd({ ...core.from, port: null })] : null)}
+                    ${joints.map(j => `<optgroup label="${esc(`Joined in ${j.at.name}: ${j.cable}`)}">${j.cores.map(k => opt([`core:${k.id}`, `${coreLabel(k)}${k.free || `core:${k.id}` === from ? '' : ' (in use)'}`], from, !k.free && `core:${k.id}` !== from)).join('')}</optgroup>`).join('')}
+                    </select>`, { span2: true, hint: 'A core of another cable is shown when both cables pass the same closure or box.' })}
+                ${field('port', 'Port there', control('port', { type: 'number', value: core.from?.port ?? '' }), { hint: 'Empty = not known.' })}
+                ${goesOn ? `<div class="span-2 ftth-hint">Goes on as ${esc(coreEnd(core.to))}. To end this joint, open that core and change where it comes from.</div>`
+                    : field('to', 'Goes to', `<select class="input-field" name="to" id="f-to">${opt(['', 'Free'], to)}${list(to, core.to ? [to, coreEnd(core.to)] : null)}</select>`, { span2: true })}
+                ${field('notes', 'Notes', control('notes', { value: core.notes, max: 500 }), { span2: true })}`)}
+        `, 'Save core'));
+        togglePort();
+    }
+    // A joint has no port, and a closure neither.
+    function togglePort() {
+        const box = panel.querySelector('[data-field="port"]');
+        if (box) box.hidden = !/^(otb|odc|odp):/.test(panel.querySelector('#f-from').value);
+    }
+
+    async function submitCore(values) {
+        const { item: core, cable } = view;
+        const was = core.from?.core ? `core:${core.from.core.id}` : core.from ? `${core.from.kind}:${core.from.id}` : '';
+        const body = {};
+        const num = (v) => (String(v ?? '').trim() === '' ? null : Number(v));
+        if (num(values.number) !== core.number) body.number = num(values.number);
+        if (num(values.tube) !== core.tube) body.tube = num(values.tube);
+        if (values.color !== core.color) body.color = values.color;
+        if ((values.notes.trim() || null) !== core.notes) body.notes = values.notes.trim() || null;
+        if (values.from !== was) { if (values.from.startsWith('core:')) body.fromCoreId = ref(values.from).id; else body.from = values.from || null; }
+        const port = panel.querySelector('[data-field="port"]').hidden ? null : num(values.port);
+        if (port !== (core.from?.port ?? null) && !body.fromCoreId && values.from) body.port = port;
+        if (values.to !== undefined && values.to !== (core.to?.kind ? `${core.to.kind}:${core.to.id}` : '')) body.to = values.to || null;
+        if (Object.keys(body).length) {
+            const r = await send('PATCH', `/api/ftth/cores/${core.id}`, body);
+            if (!r) return;
+            toast({ title: 'Core saved', message: `${cable.name}, core ${body.number ?? core.number}`, tone: 'success' });
+            await ctx.onSaved({ kind: 'cable', id: cable.id });
+        }
+        ctx.selectAsset('cable', cable.id);
     }
 
     function openOtb(item = null) {
@@ -509,19 +654,141 @@ export function createAssetPanel(ctx) {
         show(formShell(item ? `Edit ${o.name}` : 'Add ODP', 'Splitter box', 'pin', `
             ${section('ODP', `
                 ${item ? '' : `${field('areaId', 'Area', control('areaId', { value: areas[0]?.id ?? 'new', options: [...areaOptions(areas).slice(1), ['new', 'New area…']] }), { required: true })}
-                ${field('newArea', 'Name of the new area', control('newArea', { max: 128 }))}`}
+                ${field('newArea', 'Name of the new area', control('newArea', { max: 128 }))}
+                ${ctx.pops().length > 1 ? field('newPop', 'POP area of the new area', control('newPop', { options: [['', 'Choose…'], ...ctx.pops().map(p => [p.id, p.name])] })) : ''}`}
                 ${field('name', 'Name', control('name', { value: o.name, max: 128, required: true }), { required: true })}
                 ${field('splitterPorts', 'Splitter', control('splitterPorts', { value: item ? o.splitterPorts ?? '' : 4, options: [['', 'Not recorded (capacity unknown)'], ...SPLITTERS.map(n => [n, `1:${n}`])] }), { hint: 'Ports in use count customers and ONUs.' })}
-                ${assets.installed ? field('odcId', 'ODC (optional)', control('odcId', { value: o.odcId ?? '', options: [['', 'Not linked'], ...assets.odcs.map(d => [d.id, `${d.code} — ${d.capacityPorts ? `${d.stats.outputsFree} of ${d.capacityPorts} outputs free` : 'outputs not recorded'}`, { disabled: d.capacityPorts && d.stats.outputsFree === 0 && String(d.id) !== String(o.odcId) }])] }), { span2: true }) : ''}
                 ${field('description', 'Description', control('description', { value: o.description, max: 1000 }), { span2: true })}`)}
             ${section('Location', locationFields(o, 'ODP'))}
+            ${assets.installed ? `<fieldset class="ftth-fieldset"><legend>Gets its signal from</legend><div data-role="feed"></div></fieldset>` : ''}
         `, item ? 'Save ODP' : 'Add ODP'));
         toggleNewArea();
+        if (assets.installed) startFeed(item);
+    }
+
+    /* -------------------------------------------------------------- where an ODP gets its signal from */
+    // view.feed: { now: as saved, source: 'odc:5'|'', port, pick: ''|'drop'|'new'|cable id, coreId, options }
+    async function startFeed(item) {
+        const my = token;
+        const f = view.feed = { now: { source: '', port: null, core: null }, source: '', port: null, pick: '', coreId: null, number: 1, count: 12, name: '', options: null };
+        if (item) {
+            const r = await api('GET', `/api/ftth/odps/${enc(item.id)}/feed`);
+            if (my !== token) return;
+            if (!r.ok) { panel.querySelector('[data-role="feed"]').innerHTML = `<div class="ftth-note is-danger"><span>${esc(r.body?.error || 'Could not be loaded.')}</span></div>`; view.feed = null; return; }
+            const s = r.body.feed;
+            f.now = { source: s.odcId ? `odc:${s.odcId}` : s.parentOdpId ? `odp:${s.parentOdpId}` : '', port: s.port, core: s.core };
+            Object.assign(f, { source: f.now.source, port: s.port, pick: s.core?.cableId ?? '', coreId: s.core?.id ?? null });
+        }
+        drawFeed();
+        loadFeed();
+    }
+
+    async function loadFeed() {
+        const f = view?.feed;
+        if (!f?.source) { if (f) { f.options = null; drawFeed(); } return; }
+        const my = token, seq = ++portSeq, at = formCoords();
+        const r = await api('GET', `/api/ftth/feed-options?source=${f.source}${view.item ? `&odp=${view.item.id}` : ''}${at ? `&lat=${at.lat}&lng=${at.lng}` : ''}`);
+        if (my !== token || seq !== portSeq) return;
+        f.options = r.ok ? r.body : { error: r.body?.error || 'The ports could not be loaded.' };
+        // What does not exist for this source is not chosen any more.
+        if (r.ok && typeof f.pick === 'number' && !r.body.cables.some(c => c.id === f.pick) && f.pick !== f.now.core?.cableId) { f.pick = ''; f.coreId = null; }
+        drawFeed();
+    }
+
+    function drawFeed() {
+        const f = view.feed, box = panel.querySelector('[data-role="feed"]');
+        if (!box) return;
+        const had = box.contains(document.activeElement) ? document.activeElement : null;
+        const { assets, odps } = ctx.data(null);
+        const opt = (v, l, off) => `<option value="${esc(v)}"${String(v) === String(f.source) ? ' selected' : ''}${off ? ' disabled' : ''}>${esc(l)}</option>`;
+        const ports = f.options?.ports, free = freeFeedPorts(ports, view.item?.id);
+        if (f.port && ports && !free.includes(f.port)) f.port = null;
+        const src = f.source && ref(f.source);
+        const both = src && formCoords() && spotOf(src.kind, src.id);
+        // The cable of now stays in the list, also when it is not near.
+        const cables = [...f.options?.cables ?? []];
+        const own = f.now.core;
+        if (own && !cables.some(c => c.id === own.cableId)) cables.unshift({ id: own.cableId, name: own.cable, coreCount: own.coreCount, cores: [own], far: true });
+        const chosen = cables.find(c => c.id === f.pick);
+        const usable = (k) => k.free || k.id === own?.id;
+        const row = (v, title, sub, off) => `<label><input type="radio" name="feedCable" value="${v}" ${String(f.pick) === String(v) ? 'checked' : ''} ${off ? 'disabled' : ''}><span>${esc(title)}<small>${esc(sub)}</small></span></label>`;
+        box.innerHTML = `
+            <div class="form-grid">
+                ${field('source', 'ODC or ODP', `<select class="input-field" name="source" id="f-source"><option value="">Not written down</option>
+                    <optgroup label="ODC">${assets.odcs.map(d => opt(`odc:${d.id}`, `${d.code} — ${d.capacityPorts ? `${d.stats.outputsFree} of ${d.capacityPorts} ports free` : 'number of ports not recorded'}`, d.capacityPorts && d.stats.outputsFree === 0 && f.now.source !== `odc:${d.id}`)).join('')}</optgroup>
+                    <optgroup label="Behind another ODP">${odps.filter(x => x.id !== view.item?.id).map(x => opt(`odp:${x.id}`, `${x.name}${x.areaName ? ` — ${x.areaName}` : ''}`)).join('')}</optgroup></select>`, { span2: true, hint: 'Choose an ODP only when the fibre goes through its splitter. When a cable just passes that ODP, choose the ODC and the cable.' })}
+                ${!f.source ? '' : f.options?.error ? `<div class="span-2 ftth-note is-danger"><span>${esc(f.options.error)}</span></div>` : !ports ? '<div class="span-2 ftth-empty-list">Loading ports and cables…</div>' : `
+                ${field('feedPort', 'Splitter port', `<select class="input-field" name="feedPort" id="f-feedPort"><option value="">Not known</option>${free.map(p => `<option value="${p}"${p === f.port ? ' selected' : ''}>Port ${p}</option>`).join('')}</select>`, { span2: true, hint: ports.size ? `${free.length} of ${ports.size} free.` : 'The number of ports of this box is not recorded.' })}
+                <div class="input-group span-2" data-field="core"><span class="input-label">Cable</span>
+                    <div class="cable-pick">
+                        ${row('', 'Not written down', 'You can add it later.')}
+                        ${cables.map(c => row(c.id, c.name, [c.coreCount ? `${c.coreCount} core${c.coreCount === 1 ? '' : 's'}, ${c.cores.filter(usable).length} free` : 'number of cores not recorded', c.far ? null : `${c.distanceM} m from this ODP`, c.reaches ? 'passes the source too' : null].filter(Boolean).join(' · '), !c.cores?.some(usable))).join('')}
+                        ${row('drop', 'New drop core (one core)', both ? 'You choose its route after saving.' : 'Set the location of both boxes first.', !both)}
+                        ${row('new', 'New cable with several cores', both ? 'You choose its route after saving.' : 'Set the location of both boxes first.', !both)}
+                    </div>
+                    ${!f.options.hasLocation ? '<span class="field-hint">Set the location to see the cables that pass here.</span>' : !cables.length ? '<span class="field-hint">No cable passes within 30 m.</span>' : ''}
+                    <span class="field-error" data-error-for="core" hidden></span></div>
+                ${f.pick === 'new' ? `${field('newCount', 'Cores', `<input class="input-field" type="number" id="f-newCount" min="2" max="1000" value="${f.count}">`)}${field('newName', 'Name (optional)', `<input class="input-field" id="f-newName" maxlength="128" value="${esc(f.name)}">`)}` : ''}
+                ${f.pick === 'new' || (chosen && chosen.coreCount > 1) ? `<div class="input-group span-2"><span class="input-label">Colour of the core this ODP uses</span><div class="core-pick" data-role="core-pick">${(f.pick === 'new'
+                    ? Array.from({ length: Math.max(0, Math.min(1000, f.count)) }, (_, i) => ({ id: i + 1, number: i + 1, color: Object.keys(CORE_COLORS)[i % 12], tube: f.count > 12 ? tubeOf(i + 1) : null, free: true })) : chosen.cores)
+                    .map(k => `<button type="button" data-feed-core="${k.id}" class="${(f.pick === 'new' ? f.number : f.coreId) === k.id ? 'is-chosen' : ''}" ${usable(k) ? '' : 'disabled'} title="${esc(coreLabel(k))}${usable(k) ? '' : ', in use'}">${coreDot(k.color)}${k.tube ? `${k.tube}/` : ''}${k.number}</button>`).join('')}</div>
+                    <span class="field-hint">${chosen?.coreCount > 12 || (f.pick === 'new' && f.count > 12) ? 'Tube / core number.' : ''}</span></div>` : ''}`}
+            </div>`;
+        // The keyboard stays where it was.
+        const again = had && (had.id ? `#${had.id}` : had.name === 'feedCable' ? `[name="feedCable"][value="${had.value}"]` : had.dataset.feedCore ? `[data-feed-core="${had.dataset.feedCore}"]` : null);
+        if (again) box.querySelector(again)?.focus();
+    }
+
+    function pickCable(value) {
+        const f = view.feed;
+        f.pick = ['', 'drop', 'new'].includes(value) ? value : Number(value);
+        const c = f.options.cables.find(x => x.id === f.pick);
+        const own = f.now.core;
+        f.coreId = own && own.cableId === f.pick ? own.id : c?.coreCount === 1 ? c.cores[0].id : null;
+        drawFeed();
+    }
+
+    /** What is wrong with the choice, before anything is saved: [field, text] or null. */
+    function feedProblem() {
+        const f = view.feed;
+        if (!f?.source) return null;
+        if (!f.options || f.options.error) return ['source', f.options?.error || 'Wait until the ports are loaded.'];
+        if (typeof f.pick === 'number' && !f.coreId) return ['core', 'Choose the colour of the core.'];
+        if (['drop', 'new'].includes(f.pick) && !formCoords()) return ['core', 'Set the location of the ODP first.'];
+        if (f.pick === 'new' && !(Number.isInteger(f.count) && f.count >= 2 && f.count <= 1000 && f.number <= f.count)) return ['core', 'A cable has 2 to 1000 cores. Choose one of them for this ODP.'];
+        return null;
+    }
+
+    /** Saves source, port and core of an ODP. Resolves false when refused (shown). */
+    async function saveFeed(odp) {
+        const f = view.feed;
+        if (!f) return { ok: true };
+        const source = f.source || null, moved = f.source !== f.now.source, fresh = ['drop', 'new'].includes(f.pick);
+        const coreId = !source ? null : fresh ? (moved ? null : undefined) : f.coreId;
+        const port = source ? f.port : null;
+        let leftover = null;
+        if (moved || port !== f.now.port || (coreId !== undefined && coreId !== (f.now.core?.id ?? null))) {
+            const r = await send('PUT', `/api/ftth/odps/${odp.id}/feed`, { source, port, ...(coreId === undefined ? {} : { coreId }) });
+            if (!r) return { ok: false };
+            leftover = r.leftover;
+        }
+        const old = f.now.core;
+        if (fresh && !leftover && old?.coreCount === 1) leftover = { id: old.cableId, name: old.cable, ifDrawn: true };
+        return { ok: true, leftover, cable: fresh && source ? { from: source, to: `odp:${odp.id}`, ...(f.pick === 'drop' ? { coreCount: 1 } : { coreCount: f.count, coreNumber: f.number, ...(f.name.trim() ? { name: f.name.trim() } : {}) }) } : null };
+    }
+
+    async function offerDelete(cable) {
+        if (!await confirmDialog({ title: 'Delete the old drop core too?', message: `<strong>${esc(cable.name)}</strong> is not used any more.`, confirmLabel: 'Delete it', cancelLabel: 'Keep it', tone: 'warning' })) return;
+        const r = await api('DELETE', `/api/ftth/cables/${cable.id}`);
+        if (!r.ok) note('Not deleted', r);
     }
 
     function toggleNewArea() {
         const box = panel.querySelector('[data-field="newArea"]');
-        if (box) box.hidden = panel.querySelector('#f-areaId').value !== 'new';
+        const fresh = panel.querySelector('#f-areaId')?.value === 'new';
+        if (box) box.hidden = !fresh;
+        const pop = panel.querySelector('[data-field="newPop"]');
+        if (pop) pop.hidden = !fresh;
     }
 
     async function openCustomer(item = null, oltId = item?.oltId, odpId = null) {
@@ -719,7 +986,25 @@ export function createAssetPanel(ctx) {
         fe.scrollIntoView({ block: 'nearest' });
     }
 
-    const FIELD_ALIASES = { installation_status: 'installationStatus', service_status: 'serviceStatus' };
+    const FIELD_ALIASES = { installation_status: 'installationStatus', service_status: 'serviceStatus', popAreaId: 'newPop' };
+
+    /** Sends a change of the open form. Returns the answer, or null when refused (shown in the form). */
+    async function send(method, url, body) {
+        busy = true;
+        const btn = panel.querySelector('[data-role="submit"]');
+        btn.disabled = true;
+        btn.classList.add('is-loading');
+        const r = await api(method, url, body);
+        busy = false;
+        if (btn.isConnected) { btn.disabled = false; btn.classList.remove('is-loading'); }
+        if (r.ok) return r.body ?? {};
+        const named = r.body?.details?.field;
+        const at = named && [FIELD_ALIASES[named] ?? named, ...(named === 'port' ? ['feedPort'] : [])].find(n => panel.querySelector(`[data-error-for="${CSS.escape(n)}"]`));
+        if (at && (r.status === 400 || !isConflict(r.body))) fieldError(at, r.body.error);
+        else if (isConflict(r.body)) await showConflictNotice(r.body, { onRetry: r.body.retryable ? submit : undefined });
+        else formError(r.body?.error || (r.status === 403 ? 'You do not have permission to change this.' : 'The change could not be saved. Nothing was saved.'));
+        return null;
+    }
 
     async function submit() {
         if (busy || !view || view.mode !== 'form') return;
@@ -729,8 +1014,17 @@ export function createAssetPanel(ctx) {
         const kind = view.kind;
         const item = view.item;
         // Required fields, checked again by the server.
-        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['name'], point: ['name', 'latitude'], cable: ['name'] }[kind];
+        const required = { otb: ['code', 'name'], odc: ['code', 'name'], odp: ['name'], customer: ['name'], point: ['name', 'latitude'], cable: item ? ['name'] : ['coreCount', 'from', 'to'], core: ['number'] }[kind];
         for (const k of required) if (!String(values[k] ?? '').trim()) return fieldError(k, 'This field is required.');
+        if (kind === 'core') return submitCore(values);
+        if (kind === 'cable' && !item) {
+            const { from, to, ...rest } = formPayload(values, CABLE_FIELDS);
+            if (from === to) return fieldError('to', 'A cable goes from one box to another.');
+            for (const [side, v] of [['from', from], ['to', to]]) if (!spotOf(ref(v).kind, ref(v).id)) return fieldError(side, 'This box has no location yet. Set it first.');
+            const made = await drawCable({ from, to, ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null)) });
+            if (made) { await ctx.onSaved({ kind: 'cable', id: made.id }); ctx.selectAsset('cable', made.id); }
+            return;
+        }
         const latS = String(values.latitude ?? '').trim();
         const lngS = String(values.longitude ?? '').trim();
         if ((latS === '') !== (lngS === '')) return fieldError(latS === '' ? 'latitude' : 'longitude', 'Enter both latitude and longitude, or leave both empty.');
@@ -750,13 +1044,14 @@ export function createAssetPanel(ctx) {
             url = item ? `/api/ftth/customers/${enc(item.id)}` : `/api/ftth/olts/${enc(olt)}/customers`;
         } else {
             const p = formPayload(values, ODP_FIELDS);
-            if (!ctx.data(olt).assets.installed) delete p.odcId;
-            body = item ? changedOnly(p, { ...item, odcId: item.odcId ?? null }) : p;
+            const wrong = feedProblem();
+            if (wrong) return fieldError(...wrong);
+            body = item ? changedOnly(p, item) : p;
             method = item ? 'PATCH' : 'POST';
             if (!item && values.areaId === 'new') {
                 if (!values.newArea.trim()) return fieldError('newArea', 'This field is required.');
-                const a = await api('POST', '/api/topology/areas', { name: values.newArea.trim() });
-                if (!a.ok) return fieldError('newArea', a.body?.error || 'The area could not be created.');
+                const a = await api('POST', '/api/topology/areas', { name: values.newArea.trim(), ...(values.newPop ? { popAreaId: Number(values.newPop) } : {}) });
+                if (!a.ok) return fieldError(a.body?.details?.field === 'popAreaId' && ctx.pops().length > 1 ? 'newPop' : 'newArea', a.body?.error || 'The area could not be created.');
                 // Kept when the ODP itself is refused and sent again.
                 values.areaId = a.body.area.id;
                 panel.querySelector('#f-areaId').add(new Option(a.body.area.name, a.body.area.id, true, true));
@@ -764,29 +1059,43 @@ export function createAssetPanel(ctx) {
             }
             url = item ? `/api/topology/odps/${enc(item.id)}` : `/api/topology/areas/${enc(values.areaId)}/odps`;
         }
+        if (kind === 'odp') return submitOdp(method, url, body);
         if (item && !Object.keys(body).length) { toast({ title: 'Nothing changed', tone: 'info' }); return showAfterSave(kind, item.id); }
 
-        busy = true;
-        const btn = panel.querySelector('[data-role="submit"]');
-        btn.disabled = true;
-        btn.classList.add('is-loading');
-        const r = await api(method, url, body);
-        busy = false;
-        if (btn.isConnected) { btn.disabled = false; btn.classList.remove('is-loading'); }
-        if (r.ok) {
-            const saved = r.body[kind] ?? r.body.odp;
-            const label = saved.customerCode ?? saved.code ?? saved.name;
-            toast({ title: `${capital(nameOf(kind, saved))} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
-            ctx.map.cancelPick();
-            ctx.map.clearCandidates();
-            await ctx.onSaved({ kind, id: saved.id });
-            showAfterSave(kind, saved.id);
-            return;
+        const r = await send(method, url, body);
+        if (!r) return;
+        const saved = r[kind];
+        const label = saved.customerCode ?? saved.code ?? saved.name;
+        toast({ title: `${capital(nameOf(kind, saved))} ${item ? 'saved' : 'added'}`, message: label, tone: 'success' });
+        ctx.map.cancelPick();
+        ctx.map.clearCandidates();
+        await ctx.onSaved({ kind, id: saved.id });
+        // On a new ODP: the way of its drop core comes next.
+        if (kind === 'customer' && body.odpId && canDraw(ctx.data(null).assets.customerById.get(saved.id))) return dropRoute(saved.id, saved.name);
+        showAfterSave(kind, saved.id);
+    }
+
+    // First the ODP itself, then its source, then the way of a new cable.
+    async function submitOdp(method, url, body) {
+        const fresh = !view.item;
+        let odp = view.item;
+        if (fresh || Object.keys(body).length) {
+            const r = await send(method, url, body);
+            if (!r) return;
+            odp = { ...view.item, ...body, id: r.odp.id, name: r.odp.name };
+            // When the source is refused, the next try changes this ODP.
+            view.item = odp;
         }
-        if (r.status === 400 && r.body?.details?.field) return fieldError(FIELD_ALIASES[r.body.details.field] ?? r.body.details.field, r.body.error);
-        if (isConflict(r.body)) { await showConflictNotice(r.body, { onRetry: r.body.retryable ? submit : undefined }); return; }
-        if (r.status === 403) return formError(r.body?.error || 'You do not have permission to change this.');
-        formError(r.body?.error || 'The change could not be saved. Nothing was saved.');
+        const s = await saveFeed(odp);
+        if (!s.ok) { if (fresh) await ctx.onSaved({ kind: 'odp', id: odp.id }); return; }
+        toast({ title: fresh ? 'ODP added' : 'ODP saved', message: odp.name, tone: 'success' });
+        ctx.map.cancelPick();
+        await ctx.onSaved({ kind: 'odp', id: odp.id });
+        const made = s.cable ? await drawCable(s.cable) : null;
+        if (s.cable && !made) toast({ title: 'The ODP is saved, its cable is not', message: 'Open “Edit ODP” to draw the cable.', tone: 'warning' });
+        if (s.leftover && (made || !s.leftover.ifDrawn)) await offerDelete(s.leftover);
+        if (made || s.leftover) await ctx.onSaved({ kind: 'odp', id: odp.id });
+        showAfterSave('odp', odp.id);
     }
 
     function showAfterSave(kind, id) {
@@ -800,7 +1109,7 @@ export function createAssetPanel(ctx) {
         const code = item.customerCode ?? item.code;
         const label = code && code !== item.name ? `${code} (${item.name})` : item.name;
         const impacts = kind === 'point' || kind === 'cable'
-            ? ['Only this item on the map is deleted. Boxes and clients are not changed.', 'Recorded in the activity log.']
+            ? [kind === 'cable' ? 'The cable and the list of its cores are deleted. Boxes and clients are not changed.' : 'Only this item on the map is deleted. Boxes and clients are not changed.', 'Recorded in the activity log.']
             : kind === 'otb'
             ? ['Refused while ODCs are linked to it. ODCs are never unlinked or deleted automatically.', 'Recorded in the activity log.']
             : kind === 'odc'
@@ -835,7 +1144,9 @@ export function createAssetPanel(ctx) {
             try { await saveOdp([c.id], null); } catch (err) { toast({ title: 'Not changed', message: err.message, tone: 'danger' }); return; }
         }
         await ctx.onSaved({ kind: 'customer', id: c.id });
-        if (my === token) ctx.selectAsset('customer', c.id);
+        if (my !== token) return;
+        if (choose && canDraw(ctx.data(null).assets.customerById.get(c.id))) dropRoute(c.id, c.name);
+        else ctx.selectAsset('customer', c.id);
     }
 
     /* -------------------------------------------------------------- events */
@@ -847,7 +1158,7 @@ export function createAssetPanel(ctx) {
         const act = t.closest('[data-act]')?.dataset.act;
         if (act === 'close') { e.preventDefault(); close(); return; }
         if (act === 'cancel') {
-            const back = view?.item && view.kind !== 'odp' ? [view.kind, view.item.id] : null;
+            const back = view?.cable ? ['cable', view.cable.id] : view?.item && view.kind !== 'odp' ? [view.kind, view.item.id] : null;
             ctx.map.cancelPick();
             ctx.map.clearCandidates();
             if (back) ctx.selectAsset(...back); else if (view?.kind === 'odp' && view.item) { close(); ctx.selectOdp(view.item.id); } else close();
@@ -862,6 +1173,18 @@ export function createAssetPanel(ctx) {
             return;
         }
         if (act === 'delete') { remove(); return; }
+        if (act === 'route' && view?.kind === 'cable') { editRoute(view.item); return; }
+        if (act === 'drop-route' && view?.item) { dropRoute(view.item.id, view.item.name); return; }
+        const core = t.closest('[data-core]');
+        if (core && view?.more) { openCore(view.more.cores.find(k => String(k.id) === core.dataset.core), view.item, view.more); return; }
+        const color = t.closest('[data-color]');
+        if (color) {
+            panel.querySelector('#f-color').value = color.dataset.color;
+            panel.querySelectorAll('[data-color]').forEach(b => { b.classList.toggle('is-chosen', b === color); b.setAttribute('aria-pressed', b === color); });
+            return;
+        }
+        const feedCore = t.closest('[data-feed-core]');
+        if (feedCore && view?.feed) { view.feed[view.feed.pick === 'new' ? 'number' : 'coreId'] = Number(feedCore.dataset.feedCore); drawFeed(); return; }
         if (act === 'odp' || act === 'no-odp') { changeOdp(act === 'odp'); return; }
         if (act === 'trace' && view?.kind === 'customer') { showTrace(view.id ?? view.item?.id); return; }
         if (act === 'trace-back' && view?.kind === 'customer') { showDetail('customer', view.id ?? view.item?.id); return; }
@@ -876,12 +1199,14 @@ export function createAssetPanel(ctx) {
                 lat.value = ll.lat.toFixed(7);
                 lng.value = ll.lng.toFixed(7);
                 if (view?.kind === 'customer' && view.nearest) findNearest();
+                if (view?.feed) loadFeed();
             });
             return;
         }
         if (act === 'clear-loc') {
             panel.querySelector('#f-latitude').value = '';
             panel.querySelector('#f-longitude').value = '';
+            if (view?.feed) loadFeed();
             return;
         }
         if (act === 'nearest') { findNearest(); return; }
@@ -916,6 +1241,16 @@ export function createAssetPanel(ctx) {
             updateOnuWarning();
             if (view.nearest) { renderNearest(); ctx.map.chooseCandidate(view.chosenId); }
         }
+        if (e.target.id === 'f-from') togglePort();
+        if (view.feed) {
+            const f = view.feed, v = e.target.value;
+            if (e.target.id === 'f-source') { Object.assign(f, { source: v, port: v === f.now.source ? f.now.port : null, options: null, ...(v === f.now.source ? { pick: f.now.core?.cableId ?? '', coreId: f.now.core?.id ?? null } : { pick: '', coreId: null }) }); drawFeed(); loadFeed(); }
+            if (e.target.id === 'f-feedPort') f.port = Number(v) || null;
+            if (e.target.name === 'feedCable') pickCable(v);
+            if (e.target.id === 'f-newCount') { f.count = Number(v); if (f.number > f.count) f.number = 1; drawFeed(); }
+            if (e.target.id === 'f-newName') f.name = v;
+            if (['f-latitude', 'f-longitude'].includes(e.target.id)) loadFeed();
+        }
         if (e.target.id === 'f-areaId') toggleNewArea();
         if (e.target.id === 'f-onuIndex') updateOnuWarning();
     });
@@ -925,7 +1260,7 @@ export function createAssetPanel(ctx) {
     return {
         showDetail,
         showTrace,
-        openOtb, openOdc, openOdp, openCustomer, openPoint,
+        openOtb, openOdc, openOdp, openCustomer, openPoint, openCable,
         close,
         isOpen: () => !!view,
         isForm: () => view?.mode === 'form',

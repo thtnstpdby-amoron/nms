@@ -34,10 +34,10 @@ export function renderOltListPage({ appView }) {
 
             <section class="card">
                 <div class="toolbar">
-                    ${searchInputHtml({ id: 'olt-search', placeholder: 'Search by name, IP or area…', value: view.q })}
+                    ${searchInputHtml({ id: 'olt-search', placeholder: 'Search by name, IP or POP area…', value: view.q })}
                     <div class="chip-row" id="olt-status-chips" role="group" aria-label="Filter by status"></div>
                     <span class="toolbar-spacer"></span>
-                    <select id="olt-area" class="input-field input-sm" aria-label="Filter by area"></select>
+                    <select id="olt-area" class="input-field input-sm" aria-label="Filter by POP area"></select>
                     <button id="olt-reset" type="button" class="btn btn-ghost btn-sm" hidden>${icon('x', { size: 14 })}Reset</button>
                 </div>
                 <div class="table-scroll">
@@ -47,7 +47,7 @@ export function renderOltListPage({ appView }) {
                             <th class="sortable" data-sort="ip">IP Address<span class="sort-ind">▲</span></th>
                             <th>Model</th>
                             <th class="sortable" data-sort="status">Status<span class="sort-ind">▲</span></th>
-                            <th>Area</th>
+                            <th>POP area</th>
                             <th class="align-right sortable" data-sort="total">Total ONU<span class="sort-ind">▲</span></th>
                             <th class="align-right sortable" data-sort="offline">Offline<span class="sort-ind">▲</span></th>
                             <th class="align-right">Weak RX</th>
@@ -113,7 +113,7 @@ export function renderOltListPage({ appView }) {
         const sel = $('olt-area');
         if (sel._key !== areaKey) {
             sel._key = areaKey;
-            sel.innerHTML = `<option value="all">All areas</option>` + areas.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+            sel.innerHTML = `<option value="all">All POP areas</option>` + areas.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
         }
         sel.value = areas.includes(view.area) ? view.area : 'all';
         sel.hidden = areas.length === 0;
@@ -154,7 +154,7 @@ export function renderOltListPage({ appView }) {
         if (!all.length) {
             html = `<tr class="empty-state"><td colspan="11">${emptyState({
                 iconName: 'olt', title: 'No OLTs yet',
-                desc: canEdit ? 'Add an OLT with its management IP, SNMP community and (for ZTE C300) SSH credentials.' : 'No OLTs are assigned to your areas.',
+                desc: canEdit ? 'Add an OLT with its management IP, SNMP community and (for ZTE C300) SSH credentials.' : 'No OLTs are assigned to your POP areas.',
                 actions: canEdit ? `<button type="button" class="btn btn-primary" data-act="add">${icon('plus')}Add OLT</button>` : ''
             })}</td></tr>`;
         } else if (!rows.length) {

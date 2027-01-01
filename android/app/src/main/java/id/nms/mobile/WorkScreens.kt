@@ -114,7 +114,8 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
 
     override val poll = true
     override fun refresh() { data.load(); AlertService.dismissJob(app, id) }
-    override fun state() = listOf(data.value?.toString(), data.error, sending, pending?.length())
+    private var house: HousePhotos? = null
+    override fun state() = listOf(data.value?.toString(), data.error, sending, pending?.length(), house?.state())
 
     private var barFor: Any? = null
     override fun update() { super.update(); if (barFor !== data.value && app.top === this) { barFor = data.value; app.showBar() } }
@@ -171,11 +172,16 @@ class JobScreen(app: MainActivity, val id: Long, title: String) : PageScreen(app
         heading(tr("Client"))
         if (c == null) add(ui.text(j.str("customer")?.let { tr("%s was deleted.", it) } ?: tr("No client"), 14f, colors.muted)) else {
             val dev = c.optJSONObject("device") ?: JSONObject()
+            val client = c.optLong("id")
+            if (house == null) house = HousePhotos(app, client, ::update, ::refresh)
+            add(house!!.view(this, c))
             add(contactButtons(c))
             add(group(listOfNotNull(
                 Row(c.optString("name"), c.optString("code"), deviceLabel(c.deviceState), colors.device(c.deviceState), icon = R.drawable.ic_user, pill = true) { app.push(ClientScreen(app, c.optLong("id"), c.optString("name"))) },
                 c.str("address")?.let { Row(tr("Address"), it) }, c.str("phone")?.let { Row(tr("Phone"), end = it) }, dev.num("rxPowerDbm")?.let { Row(tr("RX power"), end = Format.number(it, "dBm")) }, dev.str("serial")?.let { Row(tr("Serial number"), end = it) },
                 c.str("odp")?.let { o -> Row("ODP", end = o + (c.str("odpPort")?.let { " · " + tr("Port %s", it) } ?: "")) }, c.optJSONObject("way")?.str("odc")?.let { Row("ODC", end = it) }, c.optJSONObject("plan")?.str("name")?.let { Row(tr("Plan"), end = it) }, c.str("notes")?.let { Row(tr("Notes"), it) })))
+            if (c.optJSONObject("can")?.optBoolean("place") == true) add(ui.button(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), icon = Asset.ODP.icon) { assignOdp(app, c) })
+            if (canRoute(c)) add(ui.button(if (c.isNull("dropCore")) tr("Draw the drop core") else tr("Change the way of the drop core"), icon = R.drawable.ic_topology) { app.push(dropScreen(app, client, c.optString("name"))) }, 8)
         }
 
         photos(d, j, works)

@@ -27,13 +27,14 @@ All REST and WebSocket endpoints below require an authenticated session
 | GET | `/api/activity-log` | Query the audit log (category/actor/date/search filters). |
 | GET | `/api/device-notifications` | In-app notification feed. Alerts name what they are about: `customer_id`, `onu_olt_id` + `onu_index`, `pppoe_user`. |
 | GET | `/api/alerts` | The alerts of the caller's areas (SA(HAL), lead technicians), filtered together: `state` (`open`, `closed`, `unread`, `all`), `category`, `area`, `device` (`olt:<id>`, `router:<id>`), `days`, `q`, `before`, `limit`. Answers `alerts`, `more`, `counts` per category and `areas`. |
-| GET | `/api/areas`, `/api/areas/manage` | List / manage area definitions. |
-| POST | `/api/areas/manage` | Create or update an area. |
-| DELETE | `/api/areas/manage/:id` | Delete an area. |
+| GET | `/api/areas`, `/api/areas/manage` | POP areas: those of the caller (`areas` names, `list` with ids); all of them with their use (SA(HAL)). |
+| POST | `/api/areas/manage` | Create a POP area. |
+| PATCH/DELETE | `/api/areas/manage/:id` | Rename or delete a POP area. |
+| GET/PUT | `/api/areas/map` | SA(HAL). The areas of the map with their POP area, and links between two POP areas that exist already; `PUT {areas: [{id, popAreaId}]}` assigns them. |
 | GET/PUT | `/api/topology/olts/:oltId/routers` | Router-to-OLT topology links. |
 | GET/POST | `/api/topology/olts/:oltId/areas` | Areas of an OLT (`?free=1`: also those without an OLT). |
-| POST | `/api/topology/areas` | Add an area without an OLT. |
-| PATCH/DELETE | `/api/topology/areas/:id` | Change or delete an area; `oltId` (or `null`) fixes or frees its OLT. |
+| POST | `/api/topology/areas` | Add an area without an OLT; `popAreaId` is its POP area. |
+| PATCH/DELETE | `/api/topology/areas/:id` | Change or delete an area; `oltId` (or `null`) fixes or frees its OLT, `popAreaId` changes its POP area. |
 | GET/POST/DELETE | `/api/topology/areas/:areaId/odps`, `/api/topology/odps/:id` | ODP (distribution point) management. |
 | GET | `/api/topology/olts/:oltId/onus`, `/api/topology/odps/:odpId/onus` | ONUs by OLT or by ODP. |
 | POST | `/api/topology/olts/:oltId/onus/bulk-assign` | Bulk-assign ONUs to an ODP. |
@@ -63,12 +64,24 @@ All REST and WebSocket endpoints below require an authenticated session
 | POST | `/api/customers/from-devices` | Make a client for every ONU that has none. |
 | POST | `/api/customers/bulk` | `{ids, action, value}`, action `plan`, `due`, `paid` or `status` (admin, SA(HAL)). |
 | POST | `/api/customers/odp` | `{ids, odpId, odpPort?}`: puts clients on an ODP, or takes them off (`odpId: null`). All or none. Their devices follow. A port can be given for one client only (admin, lead-technician, SA(HAL)). |
+| GET | `/api/customers/:id/odps` | The ODPs this client can be put on. This and the five rows below: who edits clients, and a technician with an open job at the client. |
+| PUT | `/api/customers/:id/odp` | `{odpId, odpPort}`. |
+| GET | `/api/customers/:id/drop` | Up to three suggested ways for the drop core (not admin). |
+| PUT/DELETE | `/api/customers/:id/drop` | `{path}`: saves the way of the drop core (not admin). |
+| POST | `/api/customers/:id/photos` | A picture of the house: the picture itself as the body (4 MB, at most 3 per client). |
+| GET/DELETE | `/api/customers/:id/photos/:photoId` | Everyone who sees the client may look. A technician deletes only own pictures. |
 | POST | `/api/ftth/olts/:oltId/customers` | Add a client. |
 | GET/PATCH/DELETE | `/api/ftth/customers/:id` | The stored data of a client, for the form. Technicians cannot change it. |
-| GET | `/api/ftth/map`, `/api/ftth/live` | The fibre network of all OLTs in the caller's areas, and the state of its devices. |
+| GET | `/api/ftth/map`, `/api/ftth/live` | The fibre network of the caller's POP areas, and the state of its devices. |
 | POST/PATCH/DELETE | `/api/ftth/otbs`, `/odcs`, `/otbs/:id`, `/odcs/:id` | OTB (also `otbType: "odpd"`) and ODC. `oltId` is optional: without it the clients decide. |
 | POST/PATCH/DELETE | `/api/ftth/points`, `/api/ftth/points/:id` | Closures, poles, servers (POP), cable slack, others (SA(HAL), lead technicians). |
-| PATCH/DELETE | `/api/ftth/cables/:id` | Change or delete an imported cable (SA(HAL), lead technicians). |
+| POST | `/api/ftth/routes` | `{from: "odc:5", to: "odp:7"}`: up to three ways for a cable, with the poles and cables around. This and the rows below: SA(HAL), lead technicians; who sees the map may read. |
+| POST | `/api/ftth/cables` | `{from, to, path, coreCount, coreNumber?, name?}`. A point of `path` is `[lat, lng]` or `[lat, lng, poleId]`. |
+| GET/PATCH/DELETE | `/api/ftth/cables/:id` | A cable with its cores: colour, where each comes from and goes to. |
+| PUT | `/api/ftth/cables/:id/path` | `{path}`: a corrected way. An import never changes it afterwards. |
+| PATCH | `/api/ftth/cores/:id` | `{number, color, tube, notes, from, port, fromCoreId, to}`; `fromCoreId` joins it to a core of another cable. |
+| GET | `/api/ftth/feed-options?source=odc:5&odp=7` | Free ports of the source and the cables within 30 m of the ODP. |
+| GET/PUT | `/api/ftth/odps/:id/feed` | Where an ODP gets its signal from: `{source, port, coreId}`; the source is an ODC or another ODP. |
 | POST | `/api/ftth/import-map/preview` | The `.kmz` or `.kml` file itself as the body (20 MB). Saves nothing; answers a `token` and what would be added. |
 | POST | `/api/ftth/import-map/plan`, `/commit`, `/discard` | `{token, options}`: the same preview with other choices; save everything or nothing; forget the file. |
 | GET | `/api/problems` | Unreachable OLTs and ONUs with LOS, weak signal, offline or no power, with their client (SA(HAL), lead technicians). |
@@ -90,16 +103,16 @@ Which role may do what is in `src/utils/roles.js`:
 
 | | SA(HAL) | admin | lead-technician | technician | viewer |
 |---|---|---|---|---|---|
-| Users, areas, backup, activity log, device settings | yes | no | no | no | no |
+| Users, POP areas, backup, activity log, device settings | yes | no | no | no | no |
 | OLTs and ONUs | yes | no | look | no | look |
 | Routers | yes | no | no | no | look |
 | Alerts and problems | yes | no | yes | no | no |
 | Clients | edit | edit | edit | look | no |
 | Plans, next payment, payments | edit | edit | look | look | no |
-| Map | edit | clients | edit | look | look |
+| Map, cables | edit | clients | edit | look; ODP port and drop core of the client of an own open job | look |
 | Jobs (beta) | gives them | no | own jobs, asks for jobs | own jobs | no |
 
-All roles except SA(HAL) see only the areas given to them.
+All roles except SA(HAL) see only the POP areas given to them.
 
 ## WebSocket protocol
 

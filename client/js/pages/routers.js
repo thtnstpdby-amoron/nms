@@ -100,7 +100,7 @@ export function renderRoutersPage({ appView }) {
                 { id: 'r-port', label: 'API port', placeholder: 'API Port', type: 'number', value: 8728 },
                 { id: 'r-user', label: 'Username', placeholder: 'API username' },
                 { id: 'r-pass', label: 'Password', placeholder: 'API password', type: 'password' },
-                { id: 'r-area', label: 'Area', placeholder: 'Area', type: 'datalist', options: store.areas }
+                { id: 'r-area', label: 'POP area', placeholder: 'POP area', type: 'datalist', options: store.areas }
             ],
             saveText: 'Add Router',
             onSave: (data) => {

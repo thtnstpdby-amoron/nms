@@ -38,7 +38,7 @@ class Marker(val key: String, val lat: Double, val lng: Double, val icon: Int, v
 class MapLine(val fromLat: Double, val fromLng: Double, val toLat: Double, val toLng: Double, val color: Int)
 
 /** A cable: its points are kept in map units, so that drawing is quick. */
-class MapPath(val key: String, points: List<Pair<Double, Double>>, val width: Float) {
+class MapPath(val key: String, points: List<Pair<Double, Double>>, val width: Float, val color: Int = 0xFF0284C7.toInt()) {
     val xs = DoubleArray(points.size) { Mercator.x(points[it].second) }
     val ys = DoubleArray(points.size) { Mercator.y(points[it].first) }
 }
@@ -61,6 +61,9 @@ class MapView(private val ui: Ui) : View(ui.c) {
     var lines: List<MapLine> = emptyList()
         set(value) { field = value; invalidate() }
     var paths: List<MapPath> = emptyList()
+        set(value) { field = value; invalidate() }
+    /** Poles: small, never grouped, not for tapping. */
+    var dots: List<Pair<Double, Double>> = emptyList()
         set(value) { field = value; invalidate() }
     var onPath: (String) -> Unit = {}
     var selected: String? = null
@@ -199,7 +202,7 @@ class MapView(private val ui: Ui) : View(ui.c) {
             for (i in p.xs.indices) { val x = sx(p.xs[i]); val y = sy(p.ys[i]); if (i == 0) shape.moveTo(x, y) else shape.lineTo(x, y) }
             val on = selected == "cable/" + p.key
             paint.strokeWidth = (p.width + 2f) * density; paint.color = 0xB3FFFFFF.toInt(); canvas.drawPath(shape, paint)
-            paint.strokeWidth = (if (on) p.width + 1.5f else p.width) * density; paint.color = if (on) 0xFFEA580C.toInt() else 0xFF0284C7.toInt(); canvas.drawPath(shape, paint)
+            paint.strokeWidth = (if (on) p.width + 1.5f else p.width) * density; paint.color = if (on) 0xFFEA580C.toInt() else p.color; canvas.drawPath(shape, paint)
         }
     }
 
@@ -217,6 +220,12 @@ class MapView(private val ui: Ui) : View(ui.c) {
             paint.strokeWidth = 2.5f * density; paint.color = l.color; canvas.drawLine(a, b, c, d, paint)
         }
         paint.style = Paint.Style.FILL
+        if (zoom >= 14) for ((lat, lng) in dots) {
+            val x = sx(Mercator.x(lng)); val y = sy(Mercator.y(lat))
+            if (x < 0 || y < 0 || x > width || y > height) continue
+            paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(x, y, 5.5f * density, paint)
+            paint.color = 0xFF78350F.toInt(); canvas.drawCircle(x, y, 4 * density, paint)
+        }
         myPosition?.let { (lat, lng) ->
             val x = sx(Mercator.x(lng)); val y = sy(Mercator.y(lat))
             paint.color = 0x332563EB; canvas.drawCircle(x, y, 20 * density, paint)

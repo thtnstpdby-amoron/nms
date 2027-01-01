@@ -82,14 +82,14 @@ async function getArea(id) {
     return result.rows[0] ?? null;
 }
 
-async function createArea({ oltId, name, description = null }) {
+async function createArea({ oltId, name, description = null, popAreaId = null }) {
     const result = await pool.query(
         `
-        INSERT INTO olt_areas (olt_id, name, description)
-        VALUES ($1, $2, $3)
+        INSERT INTO olt_areas (olt_id, name, description, pop_area_id)
+        VALUES ($1, $2, $3, $4)
         RETURNING *
         `,
-        [oltId, name, description]
+        [oltId, name, description, popAreaId]
     );
     return result.rows[0];
 }
@@ -104,11 +104,11 @@ async function updateArea(id, updates) {
     const result = await pool.query(
         `
         UPDATE olt_areas
-        SET name = $1, description = $2, olt_id = $4, updated_at = now()
+        SET name = $1, description = $2, olt_id = $4, pop_area_id = $5, updated_at = now()
         WHERE id = $3
         RETURNING *
         `,
-        [name, description, id, updates.oltId !== undefined ? updates.oltId : existing.olt_id]
+        [name, description, id, updates.oltId !== undefined ? updates.oltId : existing.olt_id, updates.popAreaId !== undefined ? updates.popAreaId : existing.pop_area_id]
     );
     return result.rows[0];
 }

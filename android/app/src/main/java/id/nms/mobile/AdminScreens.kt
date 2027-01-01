@@ -16,7 +16,7 @@ class UsersScreen(app: MainActivity) : PageScreen(app, tr("Users")) {
         val list = users.value ?: return add(users.placeholder())
         add(group(list.map { u ->
             val r = u.optString("role")
-            Row(u.optString("username"), listOf(Roles.label(r), if (r == Roles.SUPER_ADMIN) tr("All areas") else u.optJSONArray("areas").strings().joinToString().ifEmpty { tr("No areas") }).joinToString("\n"),
+            Row(u.optString("username"), listOf(Roles.label(r), if (r == Roles.SUPER_ADMIN) tr("All POP areas") else u.optJSONArray("areas").strings().joinToString().ifEmpty { tr("No POP areas") }).joinToString("\n"),
                 icon = if (Roles.isSuperAdmin(r)) R.drawable.ic_shield else R.drawable.ic_user) { edit(u) }
         }))
     }
@@ -31,7 +31,7 @@ class UsersScreen(app: MainActivity) : PageScreen(app, tr("Users")) {
         fields += Field("password", tr("Password"), Kind.PASSWORD, required = u == null, help = if (u == null) tr("At least 6 characters.") else tr("Leave empty to keep the current one."))
         if (!self) {
             fields += Field("role", tr("Role"), Kind.SELECT, old ?: Roles.TECHNICIAN, roles.map { Option(it, Roles.label(it), Roles.hint(it)) }, help = tr("There can be several SA(HAL) users."))
-            fields += Field("areas", tr("Areas"), Kind.MANY, u?.optJSONArray("areas").strings().joinToString("\n"), (areas.value.orEmpty() + u?.optJSONArray("areas").strings()).distinct().map { Option(it) }, visible = { it["role"] != Roles.SUPER_ADMIN })
+            fields += Field("areas", tr("POP areas"), Kind.MANY, u?.optJSONArray("areas").strings().joinToString("\n"), (areas.value.orEmpty() + u?.optJSONArray("areas").strings()).distinct().map { Option(it) }, visible = { it["role"] != Roles.SUPER_ADMIN })
         }
         app.push(object : FormScreen(app, if (u == null) tr("Add user") else u.optString("username"), fields, save = { v ->
             val body = json("username" to v["username"])
@@ -51,22 +51,23 @@ class UsersScreen(app: MainActivity) : PageScreen(app, tr("Users")) {
     }
 }
 
-class AreasScreen(app: MainActivity) : PageScreen(app, tr("Areas")) {
+class AreasScreen(app: MainActivity) : PageScreen(app, tr("POP areas")) {
     private val areas = Data { api("GET", "/api/areas/manage").optJSONArray("areas").map { it } }
 
     override fun refresh() = areas.load()
-    override fun actions() = listOf(Action(R.drawable.ic_plus, tr("Add area")) { edit(null) })
+    override fun actions() = listOf(Action(R.drawable.ic_plus, tr("Add POP area")) { edit(null) })
     override fun state() = areas.state
 
     override fun build() {
         val list = areas.value ?: return add(areas.placeholder())
-        if (list.isEmpty()) return add(ui.empty(tr("No areas"), tr("Areas decide which devices a user can see."), R.drawable.ic_map_pin))
-        add(group(list.map { a -> Row(a.optString("name"), usage(a), icon = R.drawable.ic_map_pin) { edit(a) } }))
+        if (list.isEmpty()) return add(ui.empty(tr("No POP areas"), tr("POP areas decide which devices and which part of the map a user can see."), R.drawable.ic_map_pin))
+        add(group(list.map { a -> Row(a.optString("name"), usage(a) + "\n" + tr("%d areas of the map", a.optInt("mapAreaCount")), icon = R.drawable.ic_map_pin) { edit(a) } }))
+        add(ui.text(tr("Which area of the map belongs to which POP area: edit the area on the map, or open POP areas on the web for all at once."), 13f, colors.muted))
     }
 
     private fun usage(a: JSONObject) = tr("%d OLT · %d routers · %d users", a.optInt("oltCount"), a.optInt("routerCount"), a.optInt("userCount"))
 
-    private fun edit(a: JSONObject?) = app.push(object : FormScreen(app, a?.optString("name") ?: tr("Add area"), listOf(Field("name", tr("Name"), value = a?.optString("name") ?: "", required = true)), save = { v ->
+    private fun edit(a: JSONObject?) = app.push(object : FormScreen(app, a?.optString("name") ?: tr("Add POP area"), listOf(Field("name", tr("Name"), value = a?.optString("name") ?: "", required = true)), save = { v ->
         if (a == null) Api.call(app.session!!, "POST", "/api/areas/manage", json("name" to v["name"])) else Api.call(app.session!!, "PATCH", "/api/areas/manage/${a.optLong("id")}", json("name" to v["name"]))
     }) {
         override fun actions() = if (a == null) emptyList() else listOf(Action(R.drawable.ic_trash, tr("Delete")) {

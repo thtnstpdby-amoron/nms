@@ -306,7 +306,7 @@ class AlertsScreen(app: MainActivity) : ListScreen(app, tr("Alerts")) {
         chips.addView(ui.column(
             ui.chips(listOf(
                 ui.chip(stateLabel(state), true, chevron = true) { v -> choose(v, items(STATES, state, ::stateLabel) { state = it }) },
-                ui.chip(area ?: tr("All areas"), area != null, chevron = true) { v -> choose(v, items(areas, area, { it ?: tr("All areas") }) { area = it }) },
+                ui.chip(area ?: tr("All POP areas"), area != null, chevron = true) { v -> choose(v, items(areas, area, { it ?: tr("All POP areas") }) { area = it }) },
                 ui.chip(device?.second ?: tr("All devices"), device != null, chevron = true) { v -> choose(v, items(devices, device, { it?.second ?: tr("All devices") }) { device = it }) },
                 ui.chip(daysLabel(days), days > 0, chevron = true) { v -> choose(v, items(listOf(0, 1, 7, 30), days, ::daysLabel) { days = it }) })),
             ui.chips((listOf<String?>(null) + KINDS).map { k ->
@@ -348,7 +348,7 @@ class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {
     override fun state() = session
 
     override fun build() {
-        val areas = if (superAdmin) tr("All areas") else session.areas.joinToString().ifEmpty { tr("No areas") }
+        val areas = if (superAdmin) tr("All POP areas") else session.areas.joinToString().ifEmpty { tr("No POP areas") }
         add(ui.surface(ui.row(ui.badge(R.drawable.ic_user, colors.primary, 52), ui.column(ui.text(session.username, 18f, bold = true), ui.text(Roles.label(role), 14f, colors.muted), ui.text(areas, 13f, colors.muted), gap = 2), grow = setOf(1), gap = 14)))
         val work = listOfNotNull(
             Row(tr("Clients"), tr("People, plans, payments and their devices"), icon = R.drawable.ic_users) { app.push(ClientsScreen(app)) }.takeIf { Roles.canSeeClients(role) && Tab.CLIENTS !in Roles.tabs(role) },
@@ -363,7 +363,7 @@ class MoreScreen(app: MainActivity) : PageScreen(app, tr("More")) {
             heading(tr("Administration"))
             add(group(listOf(
                 Row(tr("Users"), icon = R.drawable.ic_users) { app.push(UsersScreen(app)) },
-                Row(tr("Areas"), icon = R.drawable.ic_map_pin) { app.push(AreasScreen(app)) },
+                Row(tr("POP areas"), icon = R.drawable.ic_map_pin) { app.push(AreasScreen(app)) },
                 Row(tr("Backup & Restore"), icon = R.drawable.ic_database) { app.push(BackupScreen(app)) },
                 Row(tr("Server update"), tr("Install a new version on the server"), icon = R.drawable.ic_download) { app.push(ServerScreen(app)) },
                 Row(tr("Activity log"), icon = R.drawable.ic_history) { app.push(ActivityLogScreen(app)) })))

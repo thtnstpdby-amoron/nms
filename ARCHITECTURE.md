@@ -162,13 +162,36 @@ An area, OTB, ODPD or ODC may have no `olt_id`. The database functions
 `ftth_odp_olts`, `ftth_odc_olts` and `ftth_otb_olts` then work it out: from the
 clients and ONUs on the ODPs behind the box. So one ODC can serve several OLTs,
 and a box becomes free again when its last client is gone. A set `olt_id` is
-added to that list. A box that serves no OLT yet is visible to everybody who may
-open the map; the others need at least one OLT in the areas of the user
-(`inScopeOfAny` in `src/utils/roles.js`).
+added to that list. This decides only the OLT, not who sees the box.
+
+### POP areas and areas of the map
+
+`areas` are the POP areas: users, OLTs and routers belong to them. `olt_areas`
+are the areas of the map (a village or a street). Each belongs to one POP area:
+that of its OLT, else `pop_area_id`, set on the page **POP areas**. This decides
+who sees a box (`src/services/popScope.js`); without a POP area only SA(HAL)
+does. A pole or closure without an area got that of the nearest ODC or ODP. A
+cable is visible to the POP areas of both ends. New links between two POP areas
+are refused; the page lists those that exist already.
+
+### Cables, cores and ports
+
+`ftth_cables` is the cable: two ends and its way, a list of points, each on a
+pole or a turning point. `ftth_cores` are its cores: number, colour, tube (12
+cores each), and both ends, or a core of another cable it is joined to. A drop
+core is a cable with one core. When a pole moves, the cables on it move too.
+`odps` has `odc_id` or `parent_odp_id` (behind another ODP) and `feed_port`.
+
+`src/services/cableRoutes.js` suggests the ways: first along existing cables,
+then from pole to pole, then straight. Poles within 10 m of an imported line
+become part of it, until somebody corrects the line (`path_edited`).
+`src/services/cableService.js` does the rest.
 
 Closures, poles, servers and cable slack are rows of `ftth_points`; cables are
-lines in `ftth_cables`. `src/services/kmlReader.js` reads KMZ/KML files and
+rows of `ftth_cables`. `src/services/kmlReader.js` reads KMZ/KML files and
 `src/services/kmzImportService.js` turns them into boxes, points and cables.
+It reads only the name of an object and the four lines at the top of its
+description. Ports, splitters and cores are not in these files and are not guessed.
 
 ## Sign-in sessions
 

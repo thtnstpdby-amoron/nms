@@ -20,6 +20,7 @@ const { pool } = require('../db/pool.js');
 const topologyService = require('./topologyService.js');
 const { settleClientAlerts } = require('./notificationService.js');
 const { haversineMeters, validPair, boundingBox } = require('../utils/geo.js');
+const { SEES_ALL } = require('./popScope.js');
 
 const { OLT_LOCK_SHARED_SQL } = topologyService;
 const LOCK_TIMEOUT = '10s';     // waiting longer than this answers "try again" (55P03)
@@ -124,28 +125,38 @@ function diff(before, after, cols) {
     return out;
 }
 
-// The OLTs a box serves: worked out by the database (end of schema.sql).
-// null: there is no such box.
-const OLTS_SQL = {
-    odp: 'SELECT ftth_odp_olts(id) AS olts FROM odps WHERE id = $1',
-    odc: 'SELECT ftth_odc_olts(id) AS olts FROM ftth_odcs WHERE id = $1',
-    otb: 'SELECT ftth_otb_olts(id) AS olts FROM ftth_otbs WHERE id = $1',
-};
-async function oltsOf(kind, id, db = pool) {
-    return (await db.query(OLTS_SQL[kind], [id])).rows[0]?.olts ?? null;
-}
-
 // Which rows a list has: those of one OLT (withFree: also those without an OLT
 // yet), or all of them (oltId null). `olts` is an expression, $1 the OLT.
 const ofOlt = (olts, withFree) => `($1::text IS NULL OR $1 = ANY(${olts})${withFree ? ` OR ${olts} = '{}'` : ''})`;
 
-// Links go only to boxes the user may see.
-async function checkVisible(db, kind, id, sees, field) {
-    const olts = await oltsOf(kind, id, db);
-    if (!olts) throw new FtthRefusal(400, `${kind.toUpperCase()}_NOT_FOUND`, `The selected ${kind.toUpperCase()} does not exist.`, { field });
-    if (!sees(olts)) throw new FtthRefusal(403, 'NO_ACCESS', `The selected ${kind.toUpperCase()} is outside your areas.`, { field });
+const BOX_SQL = {
+    odp: 'SELECT area_id, NULL AS olt_id FROM odps WHERE id = $1',
+    odc: 'SELECT area_id, olt_id FROM ftth_odcs WHERE id = $1',
+    otb: 'SELECT area_id, olt_id FROM ftth_otbs WHERE id = $1',
+};
+/** { seen, pop } of a box for this user (popScope.js); null: there is no such box. */
+async function accessTo(db, kind, id, scope) {
+    const r = (await db.query(BOX_SQL[kind], [id])).rows[0];
+    return r ? { seen: scope.sees(r.area_id, r.olt_id), pop: scope.popOf(r.area_id, r.olt_id) } : null;
 }
-const seesAll = () => true;
+
+// Links go only to boxes the user may see, and not from one POP area (`pop`,
+// that of the other end) to another.
+async function checkVisible(db, kind, id, scope, field, pop = null) {
+    const box = await accessTo(db, kind, id, scope);
+    if (!box) throw new FtthRefusal(400, `${kind.toUpperCase()}_NOT_FOUND`, `The selected ${kind.toUpperCase()} does not exist.`, { field });
+    if (!box.seen) throw new FtthRefusal(403, 'NO_ACCESS', `The selected ${kind.toUpperCase()} is outside your POP areas.`, { field });
+    if (pop && box.pop && pop !== box.pop) {
+        throw new FtthRefusal(409, 'OTHER_POP', `The selected ${kind.toUpperCase()} belongs to POP area “${box.pop}”, not to “${pop}”. Nothing was saved.`, { field });
+    }
+}
+
+// After a box is saved: whoever saved it still sees it. Returns its POP area.
+async function checkPlace(db, kind, id, scope) {
+    const box = await accessTo(db, kind, id, scope);
+    if (!box.seen) throw new FtthRefusal(400, 'AREA_NEEDED', 'Choose an area that belongs to your POP area. Nothing was saved.', { field: 'areaId' });
+    return box.pop;
+}
 
 /* ------------------------------------------------------------------ OTB */
 
@@ -182,16 +193,17 @@ async function getOtbRow(id) {
     return (await pool.query(`SELECT * FROM ftth_otbs WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
-async function createOtb(oltId, values, { oltExists, session }) {
+async function createOtb(oltId, values, { oltExists, session, scope = SEES_ALL }) {
     return withOltWrite(oltId, { oltExists }, async (db, tx) => {
         const q = insertSql('ftth_otbs', { olt_id: oltId, ...values });
         const row = (await db.query(q.text, q.values)).rows[0];
+        await checkPlace(db, 'otb', row.id, scope);
         await tx.audit({ session, action: 'CREATE_OTB', targetType: 'otb', targetId: row.id, detail: { oltId, code: row.code, name: row.name } });
         return getOtb(row.id, db);
     });
 }
 
-async function updateOtb(id, values, { oltExists, session }) {
+async function updateOtb(id, values, { oltExists, session, scope = SEES_ALL }) {
     const existing = await getOtbRow(id);
     if (!existing) throw new FtthRefusal(404, 'NOT_FOUND', 'OTB not found.');
     return withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
@@ -200,6 +212,7 @@ async function updateOtb(id, values, { oltExists, session }) {
         if (!Object.keys(values).length) return getOtb(id, db);
         const q = updateSql('ftth_otbs', id, values);
         const after = (await db.query(q.text, q.values)).rows[0];
+        await checkPlace(db, 'otb', id, scope);
         await tx.audit({ session, action: 'EDIT_OTB', targetType: 'otb', targetId: id, detail: { oltId: before.olt_id, code: after.code, changes: diff(before, after, OTB_COLS) } });
         return getOtb(id, db);
     });
@@ -281,24 +294,26 @@ async function getOdcRow(id) {
     return (await pool.query(`SELECT * FROM ftth_odcs WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
-async function createOdc(oltId, values, { oltExists, session, sees = seesAll }) {
+async function createOdc(oltId, values, { oltExists, session, scope = SEES_ALL }) {
     return withOltWrite(oltId, { oltExists }, async (db, tx) => {
-        if (values.otb_id != null) await checkVisible(db, 'otb', values.otb_id, sees, 'otbId');
+        if (values.otb_id != null) await checkVisible(db, 'otb', values.otb_id, scope, 'otbId');
         const q = insertSql('ftth_odcs', { olt_id: oltId, ...values });
         const row = (await db.query(q.text, q.values)).rows[0];
+        const pop = await checkPlace(db, 'odc', row.id, scope);
+        if (row.otb_id != null) await checkVisible(db, 'otb', row.otb_id, scope, 'otbId', pop);
         await tx.audit({ session, action: 'CREATE_ODC', targetType: 'odc', targetId: row.id, detail: { oltId, code: row.code, name: row.name, otbId: row.otb_id } });
         return getOdc(row.id, db);
     });
 }
 
-async function updateOdc(id, values, { oltExists, session, sees = seesAll }) {
+async function updateOdc(id, values, { oltExists, session, scope = SEES_ALL }) {
     const existing = await getOdcRow(id);
     if (!existing) throw new FtthRefusal(404, 'NOT_FOUND', 'ODC not found.');
     return withOltWrite(existing.olt_id, { oltExists }, async (db, tx) => {
         // Row lock: serialises with ODPs being linked to this ODC.
         const before = (await db.query(`SELECT * FROM ftth_odcs WHERE id = $1 FOR NO KEY UPDATE`, [id])).rows[0];
         if (!before) throw new FtthRefusal(404, 'NOT_FOUND', 'ODC not found.');
-        if (values.otb_id != null && values.otb_id !== before.otb_id) await checkVisible(db, 'otb', values.otb_id, sees, 'otbId');
+        if (values.otb_id != null && values.otb_id !== before.otb_id) await checkVisible(db, 'otb', values.otb_id, scope, 'otbId');
         if (has(values, 'capacity_ports') && values.capacity_ports != null) {
             const linked = Number((await db.query(`SELECT count(*) AS n FROM odps WHERE odc_id = $1`, [id])).rows[0].n);
             if (linked > values.capacity_ports) {
@@ -310,6 +325,8 @@ async function updateOdc(id, values, { oltExists, session, sees = seesAll }) {
         if (!Object.keys(values).length) return getOdc(id, db);
         const q = updateSql('ftth_odcs', id, values);
         const after = (await db.query(q.text, q.values)).rows[0];
+        const pop = await checkPlace(db, 'odc', id, scope);
+        if (after.otb_id != null && (after.otb_id !== before.otb_id || pop !== scope.popOf(before.area_id, before.olt_id))) await checkVisible(db, 'otb', after.otb_id, scope, 'otbId', pop);
         await tx.audit({ session, action: 'EDIT_ODC', targetType: 'odc', targetId: id, detail: { oltId: before.olt_id, code: after.code, changes: diff(before, after, ODC_COLS) } });
         return getOdc(id, db);
     });
@@ -329,11 +346,11 @@ async function deleteOdc(id, { oltExists, session }) {
 // Link (or unlink with odcId null) an ODP to an ODC, inside the caller's
 // transaction. The ODC row is locked so two ODPs cannot take its last
 // output port at the same time.
-async function checkOdcForOdp(db, { odcId, odpId = null, sees = seesAll }) {
+async function checkOdcForOdp(db, { odcId, odpId = null, scope = SEES_ALL, pop = null }) {
     if (odcId == null) return null;
     const odc = (await db.query(`SELECT id, olt_id, code, name, capacity_ports FROM ftth_odcs WHERE id = $1 FOR NO KEY UPDATE`, [odcId])).rows[0];
     if (!odc) throw new FtthRefusal(400, 'ODC_NOT_FOUND', 'The selected ODC does not exist.', { field: 'odcId' });
-    await checkVisible(db, 'odc', odcId, sees, 'odcId');
+    await checkVisible(db, 'odc', odcId, scope, 'odcId', pop);
     if (odc.capacity_ports != null) {
         const others = Number((await db.query(`SELECT count(*) AS n FROM odps WHERE odc_id = $1 AND id IS DISTINCT FROM $2`, [odcId, odpId])).rows[0].n);
         if (others >= odc.capacity_ports) {
@@ -346,18 +363,18 @@ async function checkOdcForOdp(db, { odcId, odpId = null, sees = seesAll }) {
 }
 
 // Topology ODP create/update with an ODC link (POST/PATCH /api/topology).
-async function createOdpWithOdc(oltId, odpValues, { oltExists, sees }) {
+async function createOdpWithOdc(oltId, odpValues, { oltExists, scope = SEES_ALL }) {
     return withOltWrite(oltId, { oltExists }, async (db) => {
-        await checkOdcForOdp(db, { odcId: odpValues.odcId, sees });
+        await checkOdcForOdp(db, { odcId: odpValues.odcId, scope, pop: scope.popOf(Number(odpValues.areaId)) });
         return topologyService.createOdp(odpValues, db);
     });
 }
 
-async function updateOdpWithOdc(oltId, odpId, updates, { oltExists, sees }) {
+async function updateOdpWithOdc(oltId, odpId, updates, { oltExists, scope = SEES_ALL }) {
     return withOltWrite(oltId, { oltExists }, async (db) => {
         await db.query(`SELECT id FROM odps WHERE id = $1 FOR NO KEY UPDATE`, [odpId]);
-        const linked = (await db.query(`SELECT odc_id FROM odps WHERE id = $1`, [odpId])).rows[0]?.odc_id;
-        if (updates.odcId !== linked) await checkOdcForOdp(db, { odcId: updates.odcId, odpId, sees });
+        const before = (await db.query(`SELECT odc_id, area_id FROM odps WHERE id = $1`, [odpId])).rows[0];
+        if (updates.odcId !== before?.odc_id) await checkOdcForOdp(db, { odcId: updates.odcId, odpId, scope, pop: scope.popOf(before?.area_id) });
         return topologyService.updateOdp(odpId, updates, db);
     });
 }
@@ -420,14 +437,14 @@ async function getCustomerRow(id) {
     return (await pool.query(`SELECT * FROM ftth_customers WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
-async function checkCustomerRefs(db, oltId, next, sees = seesAll) {
+async function checkCustomerRefs(db, oltId, next, scope = SEES_ALL) {
     if (next.service_plan_id != null) {
         const plan = (await db.query('SELECT active FROM service_plans WHERE id = $1', [next.service_plan_id])).rows[0];
         if (!plan) throw new FtthRefusal(400, 'PLAN_NOT_FOUND', 'This service plan no longer exists.', { field: 'servicePlanId' });
         if (!plan.active) throw new FtthRefusal(400, 'PLAN_NOT_OFFERED', 'This service plan is not offered any more.', { field: 'servicePlanId' });
     }
     // Any ODP will do: the client makes it an ODP of this OLT.
-    if (next.odp_id != null) await checkVisible(db, 'odp', next.odp_id, sees, 'odpId');
+    if (next.odp_id != null) await checkVisible(db, 'odp', next.odp_id, scope, 'odpId', scope.oltPop(oltId));
     if (next.onu_index != null) {
         const u = (await db.query(`SELECT 1 FROM onus WHERE olt_id = $1 AND onu_index = $2`, [oltId, next.onu_index])).rows[0];
         if (!u) throw new FtthRefusal(400, 'ONU_NOT_FOUND', `ONU ${next.onu_index} is not in the ONU list of this OLT. Choose an ONU from the list.`, { field: 'onuIndex' });
@@ -458,10 +475,10 @@ async function nextCustomerCode(db) {
     return `C${String(rows[0].n).padStart(5, '0')}`;
 }
 
-async function createCustomer(oltId, values, { oltExists, session, sees, serialFor = () => null }) {
+async function createCustomer(oltId, values, { oltExists, session, scope, serialFor = () => null }) {
     try {
         return await withOltWrite(oltId, { oltExists }, async (db, tx) => {
-            await checkCustomerRefs(db, oltId, values, sees);
+            await checkCustomerRefs(db, oltId, values, scope);
             const row = { olt_id: oltId, ...values };
             if (row.customer_code == null) row.customer_code = await nextCustomerCode(db);
             if (values.onu_index != null) {
@@ -482,7 +499,7 @@ async function createCustomer(oltId, values, { oltExists, session, sees, serialF
     }
 }
 
-async function updateCustomer(id, values, { oltExists, session, sees, serialFor = () => null }) {
+async function updateCustomer(id, values, { oltExists, session, scope, serialFor = () => null }) {
     const existing = await getCustomerRow(id);
     if (!existing) throw new FtthRefusal(404, 'NOT_FOUND', 'Customer not found.');
     let next = { ...existing, ...values };
@@ -506,7 +523,7 @@ async function updateCustomer(id, values, { oltExists, session, sees, serialFor 
                 odp_id: odpChanged ? change.odp_id : null,
                 onu_index: has(change, 'onu_index') && change.onu_index !== before.onu_index ? change.onu_index : null,
                 service_plan_id: has(change, 'service_plan_id') && change.service_plan_id !== before.service_plan_id ? change.service_plan_id : null,
-            }, sees);
+            }, scope);
             // Binding a (different) ONU records its serial and time. Clearing
             // the binding keeps the last snapshot (history of the site).
             if (has(change, 'onu_index') && change.onu_index != null && change.onu_index !== before.onu_index) {
@@ -561,7 +578,7 @@ async function deleteCustomer(id, { oltExists, session }) {
 // offer free numbers. ONUs without a customer take a slot but no number.
 async function getOdpPorts(odpId, db = pool) {
     const r = await db.query(
-        `SELECT o.id, o.name, o.splitter_ports, ftth_odp_olts(o.id) AS olts, a.name AS area_name, o.odc_id, ftth_odp_used(o.id) AS used,
+        `SELECT o.id, o.name, o.splitter_ports, ftth_odp_olts(o.id) AS olts, o.area_id, a.name AS area_name, o.odc_id, o.parent_odp_id, o.feed_port, ftth_odp_used(o.id) AS used, ftth_odp_taken(o.id) AS taken,
                 (SELECT count(*) FROM onus u WHERE u.odp_id = o.id
                     AND NOT EXISTS (SELECT 1 FROM ftth_customers c WHERE c.olt_id = u.olt_id AND c.onu_index = u.onu_index AND c.odp_id = o.id)) AS onus_without_customer
            FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE o.id = $1`, [odpId]);
@@ -569,15 +586,17 @@ async function getOdpPorts(odpId, db = pool) {
     if (!o) return null;
     const c = await db.query(
         `SELECT id, customer_code, name, odp_port, onu_index FROM ftth_customers WHERE odp_id = $1 ORDER BY odp_port NULLS LAST, customer_code`, [odpId]);
+    const behind = await db.query('SELECT id, name, feed_port FROM odps WHERE parent_odp_id = $1 ORDER BY feed_port NULLS LAST, name', [odpId]);
     const used = Number(o.used);
     return {
-        odp: { id: o.id, name: o.name, areaName: o.area_name, oltIds: o.olts, odcId: o.odc_id, splitterPorts: o.splitter_ports },
+        odp: { id: o.id, name: o.name, areaName: o.area_name, areaId: o.area_id, oltIds: o.olts, odcId: o.odc_id, splitterPorts: o.splitter_ports },
         usedPorts: used,
         freePorts: o.splitter_ports == null ? null : Math.max(o.splitter_ports - used, 0),
         capacity: o.splitter_ports == null ? 'unknown' : used >= o.splitter_ports ? 'full' : 'available',
         onusWithoutCustomer: Number(o.onus_without_customer),
         customers: c.rows.map(x => ({ id: x.id, code: x.customer_code, name: x.name, port: x.odp_port, onuIndex: x.onu_index })),
-        takenPorts: c.rows.filter(x => x.odp_port != null).map(x => x.odp_port),
+        odps: behind.rows.map(x => ({ id: x.id, name: x.name, port: x.feed_port })),      // behind it, on its splitter
+        takenPorts: o.taken,
     };
 }
 
@@ -598,13 +617,12 @@ async function listOnuOptions(oltId, db = pool) {
 // Distance is the straight-line (Haversine) distance between two points on
 // the map: it says nothing about cable routes. Nothing is linked here; the
 // operator chooses. A full ODP is listed but never offered as available.
-async function nearestOdps(oltId, { lat, lng, radius, customerId = null }, db = pool) {
+async function nearestOdps(oltId, { lat, lng, radius, customerId = null, scope = SEES_ALL }, db = pool) {
     const box = boundingBox({ lat, lng }, radius);
     const r = await db.query(
         `SELECT o.id, o.name, o.latitude, o.longitude, o.splitter_ports, a.id AS area_id, a.name AS area_name,
                 o.odc_id, dc.code AS odc_code, dc.name AS odc_name, ftth_odp_used(o.id) AS used,
-                COALESCE((SELECT array_agg(c.odp_port ORDER BY c.odp_port) FROM ftth_customers c
-                           WHERE c.odp_id = o.id AND c.odp_port IS NOT NULL), '{}') AS taken
+                ftth_odp_taken(o.id) AS taken
            FROM odps o
            JOIN olt_areas a ON a.id = o.area_id
            LEFT JOIN ftth_odcs dc ON dc.id = o.odc_id
@@ -613,7 +631,8 @@ async function nearestOdps(oltId, { lat, lng, radius, customerId = null }, db = 
         [oltId, box.minLat, box.maxLat, box.minLng, box.maxLng]);
     const current = customerId == null ? null
         : (await db.query(`SELECT odp_id, odp_port FROM ftth_customers WHERE id = $1 AND olt_id = $2`, [customerId, oltId])).rows[0] ?? null;
-    return rankCandidates(r.rows, { lat, lng, radius, current });
+    const pop = scope.oltPop(oltId);
+    return rankCandidates(r.rows.filter(o => scope.sees(o.area_id) && !(pop && scope.popOf(o.area_id) && scope.popOf(o.area_id) !== pop)), { lat, lng, radius, current });
 }
 
 // Pure part of the search (tested on its own).
@@ -682,8 +701,8 @@ async function listOdpsOfOdc(odcId, limit = 20) {
 }
 
 module.exports = {
-    checkVisible,
-    FtthRefusal, withOltWrite, audit, auditRefusal, insertSql, updateSql, diff, oltsOf, ofOlt,
+    checkVisible, accessTo,
+    FtthRefusal, withOltWrite, audit, auditRefusal, insertSql, updateSql, diff, ofOlt,
     listOtbs, getOtb, getOtbRow, createOtb, updateOtb, deleteOtb,
     listOdcs, getOdc, getOdcRow, createOdc, updateOdc, deleteOdc,
     checkOdcForOdp, createOdpWithOdc, updateOdpWithOdc,

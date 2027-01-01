@@ -222,7 +222,8 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
 
     override val poll = true
     override val subtitle get() = data.value?.optJSONObject("customer")?.let { c -> listOfNotNull(c.str("code"), c.str("area")).joinToString(" · ") } ?: ""
-    override fun state() = listOf(data.value?.toString(), data.state.drop(1), jobs.value?.toString(), work.value?.toString(), work.error, workType, history.state, range)
+    private val house = HousePhotos(app, id, ::update, ::refresh)
+    override fun state() = listOf(house.state(), data.value?.toString(), data.state.drop(1), jobs.value?.toString(), work.value?.toString(), work.error, workType, history.state, range)
     override fun refresh() {
         data.load()
         work.load()
@@ -239,7 +240,8 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
         val net = c.optJSONObject("network")
         ui.menu(v, listOfNotNull(
             Item(tr("Edit"), R.drawable.ic_edit) { clientForm(app, id) }.takeIf { d.optBoolean("canEdit") },
-            Item(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), Asset.ODP.icon) { assignOdp(app, c) }.takeIf { d.optBoolean("canEdit") },
+            Item(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), Asset.ODP.icon) { assignOdp(app, c) }.takeIf { places(d, c) },
+            Item(if (c.isNull("dropCore")) tr("Draw the drop core") else tr("Change the way of the drop core"), R.drawable.ic_topology) { app.push(dropScreen(app, id, c.optString("name"))) }.takeIf { canRoute(c) },
             Item(tr("Take off the ODP"), R.drawable.ic_unplug) { takeOffOdp(app, id, c.optString("name")) { refresh() } }.takeIf { d.optBoolean("canEdit") && c.str("odpId") != null },
             Item(if (Roles.canAssignJobs(role)) tr("New job") else tr("Request a job"), R.drawable.ic_list) { jobFor(c) }.takeIf { Roles.canAssignJobs(role) || Roles.canRequestJobs(role) },
             Item(tr("Show on the map"), R.drawable.ic_map_pin) { app.push(MapScreen(app, null, Asset.CUSTOMER to id)) }.takeIf { c.place() != null },
@@ -249,6 +251,9 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
                 app.confirm(tr("Delete %s?", c.optString("name")), tr("The contact data, the plan and the payment dates are deleted. The device itself is not changed."), tr("Delete"), danger = true) { app.background({ api("DELETE", "/api/ftth/customers/$id") }) { app.toast(tr("Deleted")); app.back() } }
             }.takeIf { d.optBoolean("canEdit") }).ifEmpty { listOf(Item(tr("Refresh"), R.drawable.ic_refresh) { refresh() }) })
     })
+
+    /** May choose the ODP: who edits clients, and the team of an open job here. */
+    private fun places(d: JSONObject, c: JSONObject) = d.optBoolean("canEdit") || c.optJSONObject("can")?.optBoolean("place") == true
 
     private fun jobFor(c: JSONObject) = jobForm(app, json("customerId" to id, "customer" to c.optString("name"), "type" to if (c.deviceState == "none") "installation" else null, "title" to if (troubled(c)) deviceLabel(c.deviceState) else null, "priority" to if (c.deviceState == "los") "urgent" else "normal"))
 
@@ -261,6 +266,7 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
         val service = c.optString("serviceStatus")
         add(ui.surface(ui.row(ui.badge(R.drawable.ic_user, colors.device(state), 52), ui.column(ui.text(c.optString("name"), 18f, bold = true), ui.text(listOfNotNull(c.str("odp")?.let(::odpLabel), dev.str("since")?.let(Format::ago)).joinToString(" · "), 13f, colors.muted), gap = 2),
             ui.column(ui.pill(deviceLabel(state), colors.device(state)), ui.pill(optionLabel(service), if (service == "active") colors.success else if (service == "suspended") colors.warning else colors.muted), gap = 4), grow = setOf(1), gap = 12)))
+        add(house.view(this, c))
         add(contactButtons(c))
         if (troubled(c) && (Roles.canAssignJobs(role) || Roles.canRequestJobs(role))) add(ui.button(if (Roles.canAssignJobs(role)) tr("New job") else tr("Request a job"), Style.PRIMARY, R.drawable.ic_list) { jobFor(c) })
 
@@ -285,11 +291,13 @@ class ClientScreen(app: MainActivity, private val id: Long, name: String) : Page
             add(history.value?.let { signalChart(it) } ?: history.placeholder())
         }
 
-        heading(tr("Connection"), if (d.optBoolean("canEdit")) ui.chip(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), true) { assignOdp(app, c) } else null)
+        heading(tr("Connection"), if (places(d, c)) ui.chip(if (c.str("odpId") == null) tr("Assign to ODP") else tr("Change the ODP"), true) { assignOdp(app, c) } else null)
         val way = c.optJSONObject("way")
         val net = c.optJSONObject("network")
-        add(values(tr("Area") to c.str("area"), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), "ODC" to way?.str("odc"), "OTB" to way?.str("otb"), "OLT" to net?.str("oltName"), "PON" to net?.str("pon"),
+        add(values(tr("Area") to c.str("area"), "ODP" to c.str("odp"), tr("ODP port") to c.str("odpPort"), tr("Drop core") to if (c.str("odpId") == null || !c.has("dropCore")) null else c.optJSONObject("dropCore")?.let { it.num("lengthM")?.let(::length) ?: tr("Drawn") } ?: tr("Not drawn yet"), tr("Behind ODP") to way?.str("throughOdp"), "ODC" to way?.str("odc"), "OTB" to way?.str("otb"), "OLT" to net?.str("oltName"), "PON" to net?.str("pon"),
             tr("PPPoE account") to (c.str("pppoeUsername") ?: c.str("pppoeLogin")), "Router" to c.str("router"), tr("Installation") to optionLabel(c.optString("installationStatus")), tr("Installed on") to c.str("installedOn")?.let(Format::day)))
+
+        if (canRoute(c) && c.isNull("dropCore")) add(ui.button(tr("Draw the drop core"), icon = R.drawable.ic_topology) { app.push(dropScreen(app, id, c.optString("name"))) })
 
         jobs.value?.takeIf { it.isNotEmpty() }?.let { heading(tr("Jobs")); add(group(it.map { j -> jobRow(j) })) }
 

@@ -37,7 +37,7 @@ function openEditRouterWindow(router) {
             { id: 'r-port', label: 'API Port', placeholder: 'API Port', type: 'number', value: router.port },
             { id: 'r-user', label: 'Username', placeholder: 'Username', value: router.username },
             { id: 'r-pass', label: 'Password', placeholder: router.hasPassword ? 'Leave blank to keep current' : 'Password', type: 'password', value: '' },
-            { id: 'r-area', label: 'Area', placeholder: 'Area', type: 'datalist', options: areaOptions, value: router.area }
+            { id: 'r-area', label: 'POP area', placeholder: 'POP area', type: 'datalist', options: areaOptions, value: router.area }
         ],
         saveText: 'Save Changes',
         onSave: (data) => {

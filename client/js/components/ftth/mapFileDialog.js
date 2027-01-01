@@ -9,7 +9,6 @@ const KIND_LABEL = {
     odp: 'ODP', odc: 'ODC', odpd: 'ODPD', otb: 'OTB',
     ...Object.fromEntries(Object.entries(POINT_KINDS).map(([k, m]) => [k, m.label])), cable: 'Cable'
 };
-const SPLITTERS = [2, 4, 8, 16, 32, 64];
 
 async function request(path, options = {}) {
     let res;
@@ -22,7 +21,8 @@ const send = (path, body) => request(path, { headers: { 'Content-Type': 'applica
 const note = (tone, iconName, html) => `<div class="ftth-note is-${tone}" role="status">${icon(iconName, { size: 15 })}<span>${html}</span></div>`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function openMapFileDialog({ onImported }) {
+/** pops: the POP areas this user can choose. */
+export function openMapFileDialog({ onImported, pops = [], mustChoose = false }) {
     let preview = null;
     let options = null;
     let busy = false;
@@ -81,8 +81,9 @@ export function openMapFileDialog({ onImported }) {
             </table>
             <ul class="text-small">
                 <li>${preview.areas.length ? `${plural(preview.areas.length, 'area')}: ${esc(preview.areas.map(a => a.name).join(', '))}.` : 'No areas are written in the file.'} ${preview.newAreas.length ? `${preview.newAreas.length} will be created.` : ''}</li>
-                ${c.total ? `<li>Cables: both ends known for ${c.both} of ${c.total}, one end for ${c.one}, none for ${c.none}. An end is the box within 15 m of the line.</li>` : ''}
-                ${options.connect ? `<li>Connections found: ${plural(l.odp, 'ODP')} to an ODC, ${plural(l.odc, 'ODC')} to an ODPD or OTB. The file does not tell the others; you can link them later in “Edit ODP”.</li>` : ''}
+                ${c.total ? `<li>Cables: both ends known for ${c.both} of ${c.total}, one end for ${c.one}, none for ${c.none}. An end is the box within 15 m of the line. Cables are put on the poles they pass.</li>` : ''}
+                ${options.connect ? `<li>Connections found: ${plural(l.odp, 'ODP')} to an ODC, ${plural(l.odc, 'ODC')} to an ODPD or OTB. The others are not clear from where the cables start and end; choose them later in “Edit ODP”.</li>
+                <li>Splitter sizes, ports and core colours are not in the file. Enter them later.</li>` : ''}
                 ${preview.renamed.length ? `<li>Names used twice get a number: ${esc(preview.renamed.map(x => x.to).join(', '))}.</li>` : ''}
             </ul>`;
     }
@@ -92,12 +93,9 @@ export function openMapFileDialog({ onImported }) {
         step.innerHTML = `
             <div data-role="summary">${summaryHtml()}</div>
             <div class="mapfile-options">
-                <label>Splitter of a new ODP <select class="input-field" data-option="odpSplitter">${SPLITTERS.map(n => `<option value="${n}"${n === options.odpSplitter ? ' selected' : ''}>1:${n}</option>`).join('')}</select></label>
-                <label>Splitter of a new ODC <select class="input-field" data-option="odcPorts">${SPLITTERS.map(n => `<option value="${n}"${n === options.odcPorts ? ' selected' : ''}>1:${n}</option>`).join('')}</select></label>
-                ${preview.splitters ? `<label><input type="checkbox" data-option="splitterFromText"> <span>Use the ODP splitter written in the description where it is clear (${preview.splitters} ODPs). The others get the value above.</span></label>` : ''}
-                <label><input type="checkbox" data-option="connect" checked> <span>Connect ODP, ODC and ODPD where the file makes it clear</span></label>
+                ${preview.newAreas.length && pops.length > 1 || (preview.newAreas.length && pops.length && !mustChoose) ? `<label>POP area of the new areas <select class="input-field" data-option="popAreaId"><option value="">${mustChoose ? 'Choose…' : 'Not yet (only SA(HAL) sees them)'}</option>${pops.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+                <label><input type="checkbox" data-option="connect" checked> <span>Connect ODP, ODC and ODPD where a cable starts at one and ends at the other</span></label>
                 <label><input type="checkbox" data-option="updateExisting"> <span>Move boxes that are already here to the position in the file</span></label>
-                ${preview.texts ? `<label><input type="checkbox" data-option="keepText"> <span>Save the descriptions as notes (${preview.texts}). <strong>Check them first:</strong> they can hold client names and passwords, and everyone who sees the map can read notes.</span></label>` : ''}
             </div>
             ${guessed.length ? `
                 <div class="ftth-section-title">Type not written in the file <span class="ftth-count">${guessed.length}</span></div>
@@ -133,6 +131,7 @@ export function openMapFileDialog({ onImported }) {
     }
 
     async function save() {
+        if (mustChoose && preview.newAreas.length && pops.length > 1 && !options.popAreaId) return problem('Choose the POP area of the new areas.');
         setBusy(true, 'Importing…');
         const r = await send('/commit', { token: preview.token, options });
         busy = false;
@@ -162,7 +161,7 @@ export function openMapFileDialog({ onImported }) {
         if (!preview) return;
         if (d.kind) options.kinds[d.kind] = e.target.checked;
         else if (d.type) options.types[d.type] = e.target.value;
-        else if (d.option) options[d.option] = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value);
+        else if (d.option) options[d.option] = e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value) || null;
         else return;
         replan();
     });

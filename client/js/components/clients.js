@@ -75,7 +75,7 @@ export async function openClientForm(id = null, { canBill = false } = {}) {
             api('/api/customers/options'), canBill ? api('/api/billing/plans') : { plans: [] }
         ]);
     } catch (err) { toast({ title: 'Could not open the form', message: err.message, tone: 'danger' }); return null; }
-    if (!choices.networks.length) { toast({ title: 'No network yet', message: 'A client belongs to an OLT. There is no OLT in your areas.', tone: 'warning' }); return null; }
+    if (!choices.networks.length) { toast({ title: 'No network yet', message: 'A client belongs to an OLT. There is no OLT in your POP areas.', tone: 'warning' }); return null; }
 
     return new Promise((resolve) => {
         const field = (name, label, control, cls = '') => `<div class="input-group ${cls}"><label for="cf-${name}">${label}</label>${control}<span class="field-error" data-error="${name}" hidden></span></div>`;

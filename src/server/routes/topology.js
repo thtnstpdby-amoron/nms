@@ -3,15 +3,17 @@ const { requireApiAuth } = require('../authMiddleware.js');
 const oltStore = require('../../olt/oltStore.js');
 const deviceStore = require('../../devices/deviceStore.js');
 const topologyService = require('../../services/topologyService.js');
+const areaService = require('../../services/areaService.js');
 const { logActivity } = require('../../services/activityLogger.js');
 const { canSeeDevice } = require('../../utils/areaAccess.js');
-const { canAccessOlt, canEditNetwork, isSuperAdmin, hasOltAccess, inScopeOfAny } = require('../../utils/roles.js');
+const { canAccessOlt, canEditNetwork, isSuperAdmin, hasOltAccess } = require('../../utils/roles.js');
 const onuHistory = require('../../services/onuHistoryService.js');
 const pppoeTraffic = require('../../services/pppoeTrafficService.js');
 const onuWeb = require('../../services/onuWebGateway.js');
 const ftthSchema = require('../../services/ftthSchema.js');
 const { sendDbError } = require('../dbConflicts.js');
 const ftthAssetService = require('../../services/ftthAssetService.js');
+const { scopeFor, popForNewArea } = require('../../services/popScope.js');
 
 const router = express.Router();
 
@@ -195,24 +197,36 @@ router.put('/olts/:oltId/routers', requireApiAuth, requireSuperAdmin, async (req
     }
 });
 
-// Areas and ODPs may have no OLT (yet), and an ODP can serve several: it is
-// enough to have access to one of them.
-const seesFor = (session) => (oltIds) => hasOltAccess(session.role) && inScopeOfAny(session, oltIds, oltStore.findOlt);
+// Areas and the ODPs in them: for the POP area they belong to (popScope.js).
+router.use(['/areas', '/odps', '/olts/:oltId/areas', '/olts/:oltId/onus'], requireApiAuth, async (req, res, next) => {
+    try { req.scope = await scopeFor(req.session, oltStore); next(); } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Failed to load the areas.' });
+    }
+});
+const seesArea = (req, areaId) => hasOltAccess(req.session.role) && req.scope.sees(areaId);
+const seesOlt = (req, oltId) => canAccessOlt(req.session, oltStore.findOlt(oltId));
 
-function seesBox(oltIds, req, res) {
-    if (seesFor(req.session)(oltIds)) return true;
-    res.status(403).json({ error: 'You do not have access to this OLT.' });
+function allowArea(areaId, req, res) {
+    if (seesArea(req, areaId)) return true;
+    res.status(403).json({ error: 'This area does not belong to your POP area.' });
     return false;
 }
-const areaOlts = (area) => (area.olt_id == null ? [] : [area.olt_id]);
-const odpOlts = async (odp, area) => ((await ftthSchema.isInstalled()) ? ftthAssetService.oltsOf('odp', odp.id) : areaOlts(area));
+/** An ONU goes only on an ODP of the POP area of its OLT. */
+function samePop(olt, areaId, req, res) {
+    const pop = req.scope.popOf(areaId);
+    if (!pop || !olt.area || pop === olt.area) return true;
+    res.status(409).json({ error: `This ODP belongs to POP area “${pop}”, and the OLT to “${olt.area}”. Nothing was changed.`, code: 'OTHER_POP' });
+    return false;
+}
+const withPop = (req, area) => ({ ...area, pop: req.scope.popOf(area.id) });
 
 // ?free=1 adds the areas and ODPs that belong to no OLT yet.
 router.get('/olts/:oltId/areas', requireApiAuth, async (req, res) => {
     if (!loadOlt(req.params.oltId, req, res)) return;
     try {
         const areas = await topologyService.listAreas(req.params.oltId, { free: req.query.free === '1' });
-        res.json({ areas });
+        res.json({ areas: areas.filter(a => seesArea(req, a.id)).map(a => withPop(req, a)) });
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: 'Failed to load areas.' });
@@ -228,8 +242,11 @@ router.post(['/olts/:oltId/areas', '/areas'], requireApiAuth, requireTopologyEdi
     if (!name) return res.status(400).json({ error: 'Area name is required.' });
 
     try {
+        const pop = olt ? { id: null } : await popForNewArea(req.session, req.body?.popAreaId);
+        if (pop.error) return res.status(400).json({ error: pop.error, code: 'INVALID', details: { field: 'popAreaId' } });
         const area = await topologyService.createArea({
             oltId: olt?.id ?? null,
+            popAreaId: pop.id,
             name,
             description: req.body?.description ?? null,
         });
@@ -253,13 +270,22 @@ router.patch('/areas/:id', requireApiAuth, requireTopologyEditor, async (req, re
     try {
         const existing = await topologyService.getArea(req.params.id);
         if (!existing) return res.status(404).json({ error: 'Area not found.' });
-        if (!seesBox(areaOlts(existing), req, res)) return;
+        if (!allowArea(existing.id, req, res)) return;
         // null takes the area away from its OLT, an id gives it to one.
         const oltId = req.body?.oltId === undefined ? undefined : req.body.oltId === null ? null : String(req.body.oltId);
         if (oltId && !loadOlt(oltId, req, res)) return;
+        let popAreaId;
+        if (req.body?.popAreaId !== undefined && (req.body.popAreaId || null) !== existing.pop_area_id) {
+            const pop = await popForNewArea(req.session, req.body.popAreaId);
+            if (pop.error) return res.status(400).json({ error: pop.error, code: 'INVALID', details: { field: 'popAreaId' } });
+            popAreaId = pop.id;
+        } else if (oltId === null && existing.olt_id !== null && existing.pop_area_id === null) {
+            // Without its OLT the area stays in the same POP area.
+            popAreaId = (await areaService.getAreas()).find(a => a.name === req.scope.popOf(existing.id))?.id;
+        }
 
         const area = await topologyService.updateArea(req.params.id, {
-            oltId,
+            oltId, popAreaId,
             name: req.body?.name !== undefined ? String(req.body.name).trim() : undefined,
             description: req.body?.description,
         });
@@ -283,7 +309,7 @@ router.delete('/areas/:id', requireApiAuth, requireTopologyEditor, async (req, r
     try {
         const existing = await topologyService.getArea(req.params.id);
         if (!existing) return res.status(404).json({ error: 'Area not found.' });
-        if (!seesBox(areaOlts(existing), req, res)) return;
+        if (!allowArea(existing.id, req, res)) return;
 
         await topologyService.deleteArea(req.params.id);
 
@@ -306,15 +332,14 @@ router.get('/areas/:areaId/odps', requireApiAuth, async (req, res) => {
     try {
         const area = await topologyService.getArea(req.params.areaId);
         if (!area) return res.status(404).json({ error: 'Area not found.' });
-        if (!seesBox(areaOlts(area), req, res)) return;
+        if (!allowArea(area.id, req, res)) return;
 
         // ?oltId= : only the ODPs of that OLT, with free=1 also those of none.
         const { oltId, free } = req.query;
-        const sees = seesFor(req.session);
         const odps = (await topologyService.listOdps(req.params.areaId)).filter(o => (oltId
             ? o.olt_ids.includes(oltId) || (free === '1' && !o.olt_ids.length)
-            : sees(o.olt_ids)));
-        res.json({ odps: odps.map(o => ({ ...o, olt_ids: o.olt_ids.filter(id => sees([id])) })) });
+            : true));
+        res.json({ odps: odps.map(o => ({ ...o, olt_ids: o.olt_ids.filter(id => seesOlt(req, id)) })) });
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: 'Failed to load ODPs.' });
@@ -325,7 +350,7 @@ router.post('/areas/:areaId/odps', requireApiAuth, requireTopologyEditor, async 
     try {
         const area = await topologyService.getArea(req.params.areaId);
         if (!area) return res.status(404).json({ error: 'Area not found.' });
-        if (!seesBox(areaOlts(area), req, res)) return;
+        if (!allowArea(area.id, req, res)) return;
         const olt = area.olt_id == null ? null : oltStore.findOlt(area.olt_id);
 
         const name = String(req.body?.name || '').trim();
@@ -348,7 +373,7 @@ router.post('/areas/:areaId/odps', requireApiAuth, requireTopologyEditor, async 
         // With an ODC: one transaction that locks the ODC (free output port)
         // and holds the shared OLT lock (see ftthAssetService.withOltWrite).
         const odp = odc.value != null
-            ? (await ftthAssetService.createOdpWithOdc(area.olt_id, { ...values, odcId: odc.value }, { oltExists, sees: seesFor(req.session) })).result
+            ? (await ftthAssetService.createOdpWithOdc(area.olt_id, { ...values, odcId: odc.value }, { oltExists, scope: req.scope })).result
             : await topologyService.createOdp(values);
 
         await logActivity({
@@ -372,7 +397,7 @@ router.patch('/odps/:id', requireApiAuth, requireTopologyEditor, async (req, res
         const existing = await topologyService.getOdp(req.params.id);
         if (!existing) return res.status(404).json({ error: 'ODP not found.' });
         const area = await topologyService.getArea(existing.area_id);
-        if (!seesBox(await odpOlts(existing, area), req, res)) return;
+        if (!allowArea(existing.area_id, req, res)) return;
 
         const splitterResult = parseSplitterPorts(req.body?.splitterPorts);
         if (req.body?.splitterPorts !== undefined) {
@@ -402,7 +427,7 @@ router.patch('/odps/:id', requireApiAuth, requireTopologyEditor, async (req, res
             splitterPorts: req.body?.splitterPorts !== undefined ? splitterResult.value : undefined,
         };
         const odp = odc.value !== undefined
-            ? (await ftthAssetService.updateOdpWithOdc(area.olt_id, Number(req.params.id), { ...updates, odcId: odc.value }, { oltExists, sees: seesFor(req.session) })).result
+            ? (await ftthAssetService.updateOdpWithOdc(area.olt_id, Number(req.params.id), { ...updates, odcId: odc.value }, { oltExists, scope: req.scope })).result
             : await topologyService.updateOdp(req.params.id, updates);
 
         await logActivity({
@@ -427,7 +452,7 @@ router.delete('/odps/:id', requireApiAuth, requireTopologyEditor, async (req, re
         const existing = await topologyService.getOdp(req.params.id);
         if (!existing) return res.status(404).json({ error: 'ODP not found.' });
         const area = await topologyService.getArea(existing.area_id);
-        if (!seesBox(await odpOlts(existing, area), req, res)) return;
+        if (!allowArea(existing.area_id, req, res)) return;
 
         await topologyService.deleteOdp(req.params.id);
 
@@ -461,13 +486,11 @@ router.get('/odps/:odpId/onus', requireApiAuth, async (req, res) => {
     try {
         const odp = await topologyService.getOdp(req.params.odpId);
         if (!odp) return res.status(404).json({ error: 'ODP not found.' });
-        const area = await topologyService.getArea(odp.area_id);
-        if (!seesBox(await odpOlts(odp, area), req, res)) return;
+        if (!allowArea(odp.area_id, req, res)) return;
 
         // The index of an ONU is unique per OLT only: ?oltId= gives those of one.
-        const sees = seesFor(req.session);
         const onus = (await topologyService.listOnusForOdp(req.params.odpId))
-            .filter(o => (req.query.oltId ? o.olt_id === req.query.oltId : sees([o.olt_id])));
+            .filter(o => (req.query.oltId ? o.olt_id === req.query.oltId : seesOlt(req, o.olt_id)));
         res.json({ onus });
     } catch (err) {
         console.error(err);
@@ -485,8 +508,7 @@ router.patch('/olts/:oltId/onus/:onuIndex', requireApiAuth, requireTopologyEdito
         if (odpId !== null) {
             const odp = await topologyService.getOdp(odpId);
             if (!odp) return res.status(400).json({ error: 'ODP not found.' });
-            const area = await topologyService.getArea(odp.area_id);
-            if (!seesBox(await odpOlts(odp, area), req, res)) return;       // the ONU makes it an ODP of this OLT
+            if (!allowArea(odp.area_id, req, res) || !samePop(olt, odp.area_id, req, res)) return;       // the ONU makes it an ODP of this OLT
 
             if (odp.splitter_ports != null && !(await ftthSchema.isInstalled())) {
                 const currentOnus = await topologyService.listOnusForOdp(odpId);
@@ -533,8 +555,7 @@ router.post('/olts/:oltId/onus/bulk-assign', requireApiAuth, requireTopologyEdit
         if (odpId !== null) {
             const odp = await topologyService.getOdp(odpId);
             if (!odp) return res.status(400).json({ error: 'ODP not found.' });
-            const area = await topologyService.getArea(odp.area_id);
-            if (!seesBox(await odpOlts(odp, area), req, res)) return;       // the ONU makes it an ODP of this OLT
+            if (!allowArea(odp.area_id, req, res) || !samePop(olt, odp.area_id, req, res)) return;       // the ONU makes it an ODP of this OLT
 
             if (odp.splitter_ports != null && !(await ftthSchema.isInstalled())) {
                 const currentOnus = await topologyService.listOnusForOdp(odpId);

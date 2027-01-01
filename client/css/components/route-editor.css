@@ -1,0 +1,32 @@
+/* The way of a cable: on the map page, and in a dialog of the client and job pages. */
+.route-line { fill: none; stroke: #2563EB; stroke-linecap: round; stroke-linejoin: round; }
+.route-line.is-halo { stroke: #fff; stroke-opacity: .85; }
+.route-line.is-open { stroke: #EA580C; }
+.route-line.is-other { stroke: #64748B; stroke-opacity: .6; }
+.route-point, .route-mid, .route-end { box-sizing: border-box; border-radius: 50%; }
+.route-point { width: 16px; height: 16px; margin: 5px; background: #fff; border: 4px solid #2563EB; box-shadow: 0 1px 4px rgba(15, 23, 42, .5); cursor: grab; }
+.route-point.is-pole { background: #57534E; }
+.route-point.is-selected { border-color: #DC2626; transform: scale(1.3); }
+.route-mid { width: 12px; height: 12px; margin: 6px; background: rgba(255, 255, 255, .9); border: 2px solid #2563EB; cursor: grab; }
+.route-end { width: 16px; height: 16px; background: #2563EB; border: 3px solid #fff; border-radius: 4px; }
+.route-bar {
+    position: absolute; z-index: 650; left: 50%; bottom: var(--space-4); transform: translateX(-50%); width: min(640px, calc(100% - 24px));
+    padding: var(--space-3); border: 1px solid var(--color-primary-border); border-radius: var(--radius-l); background: var(--color-surface-raised);
+    box-shadow: var(--shadow-l); color: var(--color-text); font-size: var(--text-sm);
+}
+.route-bar[hidden] { display: none; }
+.route-bar.is-inline { position: static; transform: none; width: auto; margin-top: var(--space-3); box-shadow: none; }
+.route-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.route-head span { color: var(--color-text-secondary); }
+.route-choices { display: flex; flex-wrap: wrap; gap: var(--space-1-5); margin-top: var(--space-2); }
+.route-help, .route-gap { margin-top: var(--space-2); font-size: var(--text-xs); color: var(--color-text-secondary); }
+.route-gap { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text); }
+.route-dash { flex: none; width: 26px; border-top: 4px dashed #EA580C; }
+.route-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.route-actions .grow { flex: 1; }
+.route-dialog { position: relative; }
+.route-dialog .lp-map { height: min(52vh, 460px); cursor: default; }
+.route-base { position: absolute; top: 10px; right: 10px; z-index: 500; }
+.route-name { padding: 2px 8px; font-weight: 600; }
+@media (max-width: 899px) { .route-bar:not(.is-inline) { bottom: var(--space-2); padding: var(--space-2); } }
+@media (max-width: 599px) { .route-dialog .lp-map { height: 42vh; } .route-actions .grow { display: none; } }

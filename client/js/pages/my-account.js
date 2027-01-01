@@ -31,7 +31,7 @@ export function renderMyAccountPage({ appView }) {
                     </div>
                     <div class="card-body"><dl class="kv">
                         <dt>Role</dt><dd>${esc(roleLabel(user?.role))}</dd>
-                        <dt>Assigned areas</dt><dd>${(user?.areas || []).length ? esc(user.areas.join(', ')) : '<span class="text-tertiary">None assigned</span>'}</dd>
+                        <dt>POP areas</dt><dd>${(user?.areas || []).length ? esc(user.areas.join(', ')) : '<span class="text-tertiary">None assigned</span>'}</dd>
                     </dl></div>
                 </section>
 

@@ -44,18 +44,11 @@ function inScope(session, olt) {
     return !!olt.area && Array.isArray(session.areas) && session.areas.includes(olt.area);
 }
 
-/**
- * A box of the network (ODP, ODC, OTB) with the OLTs it serves. A box without
- * an OLT yet is for everyone; one of several OLTs for whoever has one of them.
- */
-const inScopeOfAny = (session, oltIds, findOlt) => !!session
-    && (!oltIds?.length || isSuperAdmin(session.role) || oltIds.some(id => inScope(session, findOlt(id))));
-
 /** The OLT itself: the role and the area. */
 const canAccessOlt = (session, olt) => !!session && hasOltAccess(session.role) && inScope(session, olt);
 
 module.exports = {
     SUPER_ADMIN, isSuperAdmin, hasOltAccess, hasRouterAccess, ALERT_ROLES, canSeeAlerts, canEditNetwork,
     canSeeCustomers, canEditCustomers, canManageBilling, canSeePlans,
-    canSeeJobs, canAssignJobs, canRequestJobs, JOB_WORKERS, inScope, inScopeOfAny, canAccessOlt
+    canSeeJobs, canAssignJobs, canRequestJobs, JOB_WORKERS, inScope, canAccessOlt
 };

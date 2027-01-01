@@ -584,3 +584,27 @@ button.ftth-hop-main:focus-visible { outline: 2px solid var(--color-primary); ou
 .mapfile-options select { width: auto; }
 .mapfile-guessed { max-height: 260px; overflow: auto; }
 .mapfile-guessed select { min-width: 150px; }
+
+/* ================================================================ cables and cores */
+.core-dot { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(100, 116, 139, .7); vertical-align: -2px; }
+.core-row { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: var(--space-2); align-items: center; width: 100%; padding: 6px 8px; border: 0; border-top: 1px solid var(--color-border); background: none; color: inherit; font: inherit; font-size: var(--text-xs); text-align: left; }
+button.core-row { cursor: pointer; }
+button.core-row:hover, button.core-row:focus-visible { background: var(--color-bg-subtle); }
+.core-row strong { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
+.core-row span { overflow-wrap: anywhere; }
+.core-row.is-free .core-way { color: var(--color-text-tertiary); }
+.core-tube { padding: 8px 8px 4px; font-size: var(--text-xs); font-weight: 600; color: var(--color-text-secondary); }
+.core-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.core-pick button { display: inline-flex; align-items: center; gap: 5px; min-width: 52px; padding: 5px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-m); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.core-pick button.is-chosen { border-color: var(--color-primary); box-shadow: 0 0 0 2px var(--color-primary-border); }
+.core-pick button:disabled { opacity: .35; cursor: not-allowed; }
+.cable-pick { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow: auto; }
+.cable-pick label { display: flex; gap: var(--space-2); align-items: flex-start; padding: 7px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-m); font-weight: 400; cursor: pointer; }
+.cable-pick label:has(input:checked) { border-color: var(--color-primary); background: var(--color-bg-subtle); }
+.cable-pick small { display: block; color: var(--color-text-secondary); }
+.ftth-pop-head { margin: var(--space-3) var(--space-1) var(--space-1); font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--color-text-secondary); }
+.is-routing .ftth-detail, .is-routing .ftth-banner, .is-routing .ftth-edit-bar { display: none; }
+.is-routing .ftth-toolbar, .is-routing .ftth-sidebar { pointer-events: none; opacity: .45; }
+
+/* The messages stay off the buttons of the route editor. */
+body:has(.is-routing) #toast-container { top: calc(var(--header-height) + 64px); bottom: auto; }

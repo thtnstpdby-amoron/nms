@@ -161,11 +161,40 @@ export function formPayload(values, spec) {
     return out;
 }
 
+// The colours of the cores, in the order of a cable. Each tube starts again.
+export const CORE_COLORS = {
+    blue: ['Blue', '#2563EB'], orange: ['Orange', '#F97316'], green: ['Green', '#16A34A'], brown: ['Brown', '#8B5A2B'],
+    grey: ['Grey', '#9CA3AF'], white: ['White', '#FFFFFF'], red: ['Red', '#DC2626'], black: ['Black', '#111827'],
+    yellow: ['Yellow', '#FACC15'], violet: ['Violet', '#7C3AED'], pink: ['Pink', '#F472B6'], aqua: ['Aqua', '#22D3EE']
+};
+export const colorName = (c) => CORE_COLORS[c]?.[0] ?? c;
+export const coreDot = (color) => `<span class="core-dot" style="background:${CORE_COLORS[color]?.[1] ?? '#999'}"></span>`;
+export const tubeOf = (n) => Math.floor((n - 1) / 12) + 1;
+/** "Core 14, orange (tube 2)" */
+export const coreLabel = (k) => `Core ${k.number}, ${colorName(k.color).toLowerCase()}${k.tube ? ` (tube ${k.tube})` : ''}`;
+/** Where a core starts or ends, in words. */
+export function coreEnd(e) {
+    if (!e) return 'Not written down';
+    if (e.core) return `core ${e.core.number} (${colorName(e.core.color).toLowerCase()}) of ${e.core.cable}${e.name ? `, in ${e.name}` : ''}`;
+    return `${boxLabel(e.kind, e.name ?? '?')}${e.port ? ` · port ${e.port}` : ''}`;
+}
+/** "ODP 12", but not "ODP ODP-12". */
+export function boxLabel(kind, name) {
+    const word = { odp: 'ODP', odc: 'ODC', otb: 'OTB' }[kind];
+    return !word || /^(odp|odc|otb|odpd)\b/i.test(name) ? name : `${word} ${name}`;
+}
+/** Free ports of a box. ports: { size, taken: [{ port, name, odpId }] }; odpId: whose port may stay. */
+export function freeFeedPorts(ports, odpId = null) {
+    if (!ports) return [];
+    const taken = new Set(ports.taken.filter(t => !(odpId && t.odpId === odpId)).map(t => t.port));
+    return Array.from({ length: ports.size ?? 64 }, (_, i) => i + 1).filter(p => !taken.has(p));
+}
+
 export const POINT_FIELDS = { kind: 'text', name: 'text', typeLabel: 'text', areaId: 'number', latitude: 'number', longitude: 'number', notes: 'text' };
 export const CABLE_FIELDS = { name: 'text', cableType: 'text', coreCount: 'number', from: 'text', to: 'text', notes: 'text' };
 export const OTB_FIELDS = { oltId: 'text', areaId: 'number', code: 'text', name: 'text', otbType: 'text', address: 'text', latitude: 'number', longitude: 'number', coreCapacity: 'number', coresUsed: 'number', status: 'text', description: 'text', notes: 'text' };
 export const ODC_FIELDS = { oltId: 'text', areaId: 'number', code: 'text', name: 'text', otbId: 'number', address: 'text', latitude: 'number', longitude: 'number', capacityPorts: 'number', splitterConfig: 'text', status: 'text', description: 'text', notes: 'text' };
-export const ODP_FIELDS = { name: 'text', description: 'text', latitude: 'number', longitude: 'number', splitterPorts: 'number', odcId: 'number' };
+export const ODP_FIELDS = { name: 'text', description: 'text', latitude: 'number', longitude: 'number', splitterPorts: 'number' };
 export const CUSTOMER_FIELDS = {
     customerCode: 'text', name: 'text', phone: 'text', address: 'text', latitude: 'number', longitude: 'number',
     odpId: 'number', odpPort: 'number', onuIndex: 'text',

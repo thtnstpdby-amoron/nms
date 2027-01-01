@@ -72,6 +72,16 @@ async function describeDbError(err, ctx = {}) {
     if (c === 'uq_ftth_customers_odp_port') {
         return { status: 409, body: { error: 'That port on the ODP is already used by another customer. Choose a free port. Nothing was changed.', code: 'PORT_TAKEN' } };
     }
+    if (c === 'ftth_port_feeds_odp') {
+        return { status: 409, body: { error: 'That port feeds another ODP. Choose a free port. Nothing was changed.', code: 'PORT_TAKEN' } };
+    }
+    if (c === 'ftth_feed_port_in_range') {
+        const size = ctx.op === 'splitter' ? `Can't set the splitter to 1:${ctx.requestedSplitter}: another ODP hangs on a higher port. Move it first.` : 'That port does not exist there. Choose a lower port number.';
+        return { status: 409, body: { error: `${size} Nothing was changed.`, code: 'PORT_OUT_OF_RANGE' } };
+    }
+    if (['23503', '23001'].includes(err.code) && c === 'odps_parent_odp_id_fkey') {
+        return { status: 409, body: { error: 'Another ODP gets its light from this one. Give that ODP another source first. Nothing was deleted.', code: 'HAS_ODPS' } };
+    }
     if (c === 'ftth_customers_port_in_range') {
         const f = await odpFacts(ctx.odpId);
         const size = f?.splitterPorts != null ? ` (1:${f.splitterPorts})` : '';

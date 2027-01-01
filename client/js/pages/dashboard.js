@@ -237,7 +237,7 @@ export function renderDashboardPage({ appView }) {
         if (!olts.length) {
             html = `<tr class="empty-state"><td colspan="9">${emptyState({
                 iconName: 'olt', title: 'No OLTs configured',
-                desc: canEdit ? 'Add your first OLT to start monitoring PON ports and ONUs.' : 'No OLTs are assigned to your areas yet.',
+                desc: canEdit ? 'Add your first OLT to start monitoring PON ports and ONUs.' : 'No OLTs are assigned to your POP areas yet.',
                 actions: canEdit ? `<button type="button" class="btn btn-primary" data-act="add-olt">${icon('plus')}Add OLT</button>` : ''
             })}</td></tr>`;
         } else {

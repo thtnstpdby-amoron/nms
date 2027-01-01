@@ -273,7 +273,7 @@ function navHtml() {
         body: `
             ${navItem({ href: '#/my-account', label: 'My Account', iconName: 'user', active: page === 'my-account' })}
             ${isAdmin() ? navItem({ href: '#/users', label: 'User Management', iconName: 'users', active: page === 'users' }) : ''}
-            ${isAdmin() ? navItem({ href: '#/areas', label: 'Areas', iconName: 'mapPin', active: page === 'areas' }) : ''}
+            ${isAdmin() ? navItem({ href: '#/areas', label: 'POP areas', iconName: 'mapPin', active: page === 'areas' }) : ''}
             ${navItem({ href: '#/app', label: 'Android App', iconName: 'download', active: page === 'app' })}`
     }));
 
@@ -366,7 +366,7 @@ function crumbs() {
         const LABELS = {
             map: ['Overview', 'FTTH Map'], clients: ['', 'Clients'], plans: ['Clients', 'Service Plans'], jobs: ['Operations', 'Jobs'], app: ['System', 'Android App'],
             notifications: ['Operations', 'Alerts'], 'activity-log': ['Operations', 'Activity Log'], backup: ['Operations', 'Backup & Restore'], server: ['Operations', 'Server Update'],
-            'my-account': ['System', 'My Account'], users: ['System', 'User Management'], areas: ['System', 'Areas']
+            'my-account': ['System', 'My Account'], users: ['System', 'User Management'], areas: ['System', 'POP areas']
         };
         const [section, label] = LABELS[p] ?? ['', 'Page'];
         if (section) list.push({ label: section, hideMobile: true });
@@ -534,7 +534,7 @@ function paletteEntries(query) {
         ...(hasOltAccess(user()) ? [{ label: 'OLT Devices', href: '#/olts', icon: 'olt' }] : []),
         ...(!noRouters() ? [{ label: 'Routers', href: '#/routers', icon: 'router' }] : []),
         ...(canSeeAlerts(user()) ? [{ label: 'Alerts', href: '#/notifications', icon: 'bell' }] : []),
-        ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'Server Update', href: '#/server', icon: 'download' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'Areas', href: '#/areas', icon: 'mapPin' }] : []),
+        ...(isAdmin() ? [{ label: 'Activity Log', href: '#/activity-log', icon: 'activity' }, { label: 'Backup & Restore', href: '#/backup', icon: 'archive' }, { label: 'Server Update', href: '#/server', icon: 'download' }, { label: 'User Management', href: '#/users', icon: 'users' }, { label: 'POP areas', href: '#/areas', icon: 'mapPin' }] : []),
         ...(canManagePlans(user()) ? [{ label: 'Service Plans', href: '#/plans', icon: 'tag' }] : []),
         ...(canSeeJobs(user()) ? [{ label: 'Jobs', href: '#/jobs', icon: 'list' }] : []),
         { label: 'Android App', href: '#/app', icon: 'download' },

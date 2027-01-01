@@ -61,6 +61,20 @@ async function describeFtthError(err, ctx = {}) {
         }
     }
 
+    // ---- cables and cores
+    const says = {
+        uq_ftth_cores_port: ['PORT_TAKEN', 'That port is used by another core already. Choose a free port. Nothing was saved.'],
+        uq_odps_odc_port: ['PORT_TAKEN', 'That port of the ODC is used by another ODP. Choose a free port. Nothing was saved.'],
+        uq_odps_parent_port: ['PORT_TAKEN', 'That port is used by another ODP. Choose a free port. Nothing was saved.'],
+        ftth_feed_port_taken: ['PORT_TAKEN', 'That port is used by a client. Choose a free port. Nothing was saved.'],
+        uq_ftth_cores_to: ['CORE_IN_USE', 'Another core goes there already. Take that one off first. Nothing was saved.'],
+        uq_ftth_cores_joint: ['CORE_IN_USE', 'That core is joined to another one already. Nothing was saved.'],
+        ftth_cores_number_key: ['NUMBER_TAKEN', 'This cable has a core with that number already. Nothing was saved.'],
+        ftth_cores_in_use: ['CORES_IN_USE', 'More cores of this cable are in use than that. Free some cores first. Nothing was saved.'],
+        ftth_odp_loop: ['LOOP', 'This ODP would get its light from itself. Choose another ODP or ODC. Nothing was saved.'],
+    }[c];
+    if (says) return { status: 409, body: { error: says[1], code: says[0] } };
+
     // ---- deletes refused by RESTRICT, or a parent that vanished
     if (['23503', '23001'].includes(err.code)) {
         if (c === 'ftth_odcs_otb_fkey' && ctx.op === 'delete') {

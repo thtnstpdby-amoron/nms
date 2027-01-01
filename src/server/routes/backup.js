@@ -2,6 +2,7 @@ const express = require('express');
 const { requireApiAuth } = require('../authMiddleware.js');
 const authService = require('../../services/authService.js');
 const backupService = require('../../services/backupService.js');
+const cables = require('../../services/cableService.js');
 const { logActivity } = require('../../services/activityLogger.js');
 const logger = require('../../utils/logger.js');
 
@@ -58,6 +59,8 @@ router.post('/:filename/restore', async (req, res) => {
     try {
         const result = await backupService.restoreBackup(req.params.filename, { actor: req.session.username });
         await logBackupActivity(req, 'RESTORE_BACKUP', 'SUCCESS', req.params.filename, { safetyBackup: result.safetyBackup });
+        // An older backup has cables that are not on the poles yet.
+        await cables.adopt().catch(err => logger.error('FTTH', `The cables could not be put on the poles: ${err.message}`));
         res.json(result);
     } catch (err) {
         logger.error('BACKUP', `Restore failed: ${err.message}`);

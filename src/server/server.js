@@ -123,7 +123,7 @@ app.use('/api/backup', backupRoutes);
 const getOltConnection = (id) => activeOltConnections[id];
 app.use('/api/ftth', createFtthRouter({ oltStore, ftthService, getOltConnection }));
 const customers = createCustomerService({ oltStore, deviceStore, getOltConnection });
-app.use('/api/customers', createCustomersRouter({ customers }));
+app.use('/api/customers', createCustomersRouter({ customers, oltExists: (id) => !!oltStore.findOlt(id) }));
 app.use('/api/billing', createBillingRouter());
 app.use('/api/jobs', createJobsRouter({ customers, installations: createInstallationService({ oltStore }), oltExists: (id) => !!oltStore.findOlt(id) }));
 app.use('/api/server', serverUpdateRoutes);
@@ -232,6 +232,10 @@ deviceStore.getRouters().forEach(router => connectionManager.connectToDevice(rou
 oltStore.getOlts().forEach(olt => oltConnectionManager.connectToOlt(olt));
 require('../olt/oltPppoeSync.js').start(activeOltConnections);
 require('../services/onuWebGateway.js').start();
+// Cables from before the cores (or from an older backup) are put on the poles once.
+require('../services/cableService.js').adopt()
+    .then(n => { if (n) logger.info('FTTH', `${n} cables were put on the poles they pass`); })
+    .catch(err => logger.error('FTTH', `The cables could not be put on the poles: ${err.message}`));
 setInterval(broadcastState, BROADCAST_INTERVAL_MS);
 shutdown.install();
 

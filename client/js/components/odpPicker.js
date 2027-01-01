@@ -144,11 +144,14 @@ export function openOdpPicker({ client, odps, onSave = null, saveLabel = 'Use th
 
 export const saveOdp = (ids, odpId, odpPort = null) => api('/api/customers/odp', { method: 'POST', body: { ids, odpId, odpPort } });
 
-/** Asks for the ODP of one client and saves it. Resolves true when saved. */
+/** The drop core can be drawn: both the client and its ODP have a place. */
+export const canRoute = (c) => !!c.can?.route && c.odpId && c.latitude != null && c.way?.odpLatitude != null;
+
+/** Asks for the ODP and port of one client and saves it. Resolves true when saved. */
 export async function assignClientOdp(client) {
     let odps;
-    try { ({ odps } = await api('/api/customers/options')); } catch (err) { toast({ title: 'Could not load the ODPs', message: err.message, tone: 'danger' }); return false; }
-    const done = await openOdpPicker({ client, odps, saveLabel: 'Save', onSave: (r) => saveOdp([client.id], r.odpId, r.odpPort) });
+    try { ({ odps } = await api(`/api/customers/${client.id}/odps`)); } catch (err) { toast({ title: 'Could not load the ODPs', message: err.message, tone: 'danger' }); return false; }
+    const done = await openOdpPicker({ client, odps, saveLabel: 'Save', onSave: (r) => api(`/api/customers/${client.id}/odp`, { method: 'PUT', body: r }) });
     if (done) toast({ title: 'ODP saved', message: `${client.name}: ${odpLabel(odps.find(o => o.id === done.odpId).name)}`, tone: 'success' });
     return !!done;
 }

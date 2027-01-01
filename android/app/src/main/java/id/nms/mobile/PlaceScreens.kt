@@ -42,13 +42,13 @@ class AssetsScreen(app: MainActivity, private val oltId: String?, private var ki
 
 /** One OTB, ODC, ODP or point; and the way from a client to the OLT. */
 class AssetScreen(app: MainActivity, private val a: Asset, private val id: Long) : PageScreen(app, a.label) {
-    private class Loaded(val network: Network, val full: JSONObject, val ports: JSONObject?, val trace: JSONObject?)
+    private class Loaded(val network: Network, val full: JSONObject, val ports: JSONObject?, val trace: JSONObject?, val feed: JSONObject? = null)
     private val data = Data {
         val n = Network.load(session)
         val light = n.find(a, id) ?: throw ApiException(404, tr("It was deleted, or it is outside your areas."))
         // The list has no phone, address and notes; the single record has.
         val full = if (a == Asset.ODP || a == Asset.POINT) light else try { api("GET", assetUrl(a, id)).optJSONObject(a.kind) ?: light } catch (e: ApiException) { if (e.status == 403) light else throw e }
-        Loaded(n, full, if (a == Asset.ODP && n.installed) api("GET", "/api/ftth/odps/$id/ports") else null, if (a == Asset.CUSTOMER) api("GET", "/api/ftth/customers/$id/trace").optJSONObject("trace") else null)
+        Loaded(n, full, if (a == Asset.ODP && n.installed) api("GET", "/api/ftth/odps/$id/ports") else null, if (a == Asset.CUSTOMER) api("GET", "/api/ftth/customers/$id/trace").optJSONObject("trace") else null, if (a == Asset.ODP && n.installed) api("GET", "/api/ftth/odps/$id/feed").optJSONObject("feed") else null)
     }
     private val sees get() = Roles.hasOltAccess(role)
     override fun refresh() = data.load()
@@ -80,7 +80,7 @@ class AssetScreen(app: MainActivity, private val a: Asset, private val id: Long)
         val parent = n.parent(a, light)
         add(values(
             tr("Address") to o.str("address"), tr("Position") to o.place()?.let { "${it.first}, ${it.second}" }, parent?.first?.label.orEmpty().ifEmpty { "–" } to parent?.let { n.name(it.first, it.second) },
-            "OLT" to (n.oltNames(light) ?: if (box) tr("None yet. The first client on it decides.") else null).takeIf { sees }, tr("Area") to o.str("areaName"), tr("Type") to o.str("otbType")?.let(::optionLabel), tr("Cores") to o.str("coreCapacity")?.let { "${o.str("coresUsed") ?: "?"} / $it" }, tr("Output ports") to o.str("capacityPorts"), tr("Splitter") to o.str("splitterConfig"),
+            "OLT" to (n.oltNames(light) ?: if (box) tr("None yet. The first client on it decides.") else null).takeIf { sees }, tr("Area") to o.str("areaName"), tr("POP area") to n.pop(a, light), tr("Type") to o.str("otbType")?.let(::optionLabel), tr("Cores") to o.str("coreCapacity")?.let { "${o.str("coresUsed") ?: "?"} / $it" }, tr("Output ports") to o.str("capacityPorts"), tr("Splitter") to o.str("splitterConfig"),
             tr("Phone") to o.str("phone"), tr("ODP port") to o.str("odpPort"), "ONU" to o.str("onuIndex").takeIf { sees }?.let { i -> live.onus[oltId ?: ""]?.find { it.index == i }?.name ?: i },
             tr("Installation") to o.str("installationStatus")?.let(::optionLabel), tr("Service") to o.str("serviceStatus")?.let(::optionLabel), tr("Installed on") to o.str("installedOn")?.let(Format::day),
             tr("Description") to o.str("description"), tr("Notes") to (o.str("notes") ?: o.str("technicianNotes"))))
@@ -93,7 +93,16 @@ class AssetScreen(app: MainActivity, private val a: Asset, private val id: Long)
                 add(ui.card(ui.row(ui.text(tr("%d of %d ports used", used, size), 15f, bold = true)), ui.meter(used.toDouble() / size, if (used >= size) colors.danger else colors.primary)))
             }
         }
-        val children = n.children(a, id)
+        if (a == Asset.ODP && n.installed) {
+            heading(tr("Gets its signal from"), if (n.canEdit) ui.chip(tr("Change…"), true) { app.push(FeedScreen(app, light)) } else null)
+            val core = d.feed?.optJSONObject("core")
+            add(group(listOfNotNull(
+                parent?.let { (k, p) -> Row(n.name(k, p), light.str("feedPort")?.let { tr("Port %s", it) } ?: tr("Port not written down"), icon = k.icon) { openAsset(app, k, p.optLong("id"), n.name(k, p)) } } ?: Row(tr("Not written down"), icon = Asset.ODC.icon),
+                core?.let { Row(it.optString("cable"), coreLabel(it), icon = R.drawable.ic_topology) { app.push(CableScreen(app, it.optLong("cableId"), it.optString("cable"))) } } ?: Row(tr("Cable not written down"), icon = R.drawable.ic_topology))))
+        }
+        val behind = if (a == Asset.ODP) n.children(a, id).filter { it.first == Asset.ODP } else emptyList()
+        if (behind.isNotEmpty()) { heading(tr("ODPs behind it")); add(group(behind.map { (k, p) -> val s = n.state(k, p); Row(n.name(k, p), listOfNotNull(p.str("feedPort")?.let { tr("Port %s", it) }, ports(p)).joinToString(" · "), healthLabel(s), colors.health(s), icon = k.icon, pill = true) { openAsset(app, k, p.optLong("id"), n.name(k, p)) } })) }
+        val children = n.children(a, id) - behind.toSet()
         if (a == Asset.ODP) {
             heading(tr("Clients"), if (n.canEditClients) ui.chip(tr("Change…"), true) { v -> odpClientsMenu(app, v, n, light) { refresh() } } else null)
             if (children.isEmpty()) add(ui.text(tr("No client is connected."), 14f, colors.muted))
@@ -146,7 +155,7 @@ fun editAsset(app: MainActivity, a: Asset, o: JSONObject) {
 /** Opens the form to add (`old` without id) or change anything but a client. No OLT is asked: the clients decide it. */
 fun assetForm(app: MainActivity, a: Asset, old: JSONObject) {
     val s = app.session ?: return
-    app.background({ Network.load(s) }) { n ->
+    app.background({ Network.load(s) to if (a == Asset.ODP && !old.has("id")) loadPops(s) else emptyList() }) { (n, pops) ->
         val id = if (old.has("id")) old.optLong("id") else null
         fun v(key: String, other: String = "") = old.str(key) ?: other
         fun choose(kind: Asset) = listOf(Option("", tr("None"))) + n.all(kind).map { Option(it.optString("id"), n.name(kind, it), listOfNotNull(it.str("code"), it.str("areaName"), if (kind == Asset.ODP) ports(it) else null).joinToString(" · ")) }
@@ -168,15 +177,16 @@ fun assetForm(app: MainActivity, a: Asset, old: JSONObject) {
             else -> listOfNotNull(Field("name", tr("Name"), value = v("name"), required = true), place,
                 Field("areaId", tr("Area"), Kind.SELECT, areas.firstOrNull()?.value ?: "new", areas + Option("new", tr("New area…")), required = true).takeIf { id == null },
                 Field("newArea", tr("Name of the new area"), max = 128, required = true, visible = { it["areaId"] == "new" }).takeIf { id == null },
-                Field("splitterPorts", tr("Ports"), Kind.SELECT, v("splitterPorts", "4"), listOf("2", "4", "8", "16", "32", "64").map { Option(it) }), Field("odcId", "ODC", Kind.SELECT, v("odcId"), choose(Asset.ODC)).takeIf { n.installed }, Field("description", tr("Description"), value = v("description")).takeIf { id == null || old.has("description") })
+                if (id == null) popField(s, pops, "") { it["areaId"] == "new" } else null,
+                Field("splitterPorts", tr("Ports"), Kind.SELECT, v("splitterPorts", "4"), listOf("2", "4", "8", "16", "32", "64").map { Option(it) }), Field("description", tr("Description"), value = v("description")).takeIf { id == null || old.has("description") })
         }
         app.push(FormScreen(app, if (id == null) (if (a == Asset.POINT) tr("Add to the map") else tr("Add %s", a.label)) else tr("Edit %s", n.name(a, old)), fields) { f ->
             val body = JSONObject()
-            f.forEach { (k, value) -> if (k != "newArea" && k != "place" && !(k == "areaId" && a == Asset.ODP)) body.put(k, if (value.isEmpty()) JSONObject.NULL else if (k in number) value.toLongOrNull() ?: value else value) }
+            f.forEach { (k, value) -> if (k != "newArea" && k != "popAreaId" && k != "place" && !(k == "areaId" && a == Asset.ODP)) body.put(k, if (value.isEmpty()) JSONObject.NULL else if (k in number) value.toLongOrNull() ?: value else value) }
             placeOf(f["place"]!!).let { p -> body.put("latitude", p?.first ?: JSONObject.NULL).put("longitude", p?.second ?: JSONObject.NULL) }
             if (id != null) Api.call(s, "PATCH", assetUrl(a, id), body)
             else if (a == Asset.ODP) {
-                val into = if (f["areaId"] == "new") Api.call(s, "POST", "/api/topology/areas", json("name" to f["newArea"])).getJSONObject("area").optString("id") else f["areaId"]
+                val into = if (f["areaId"] == "new") Api.call(s, "POST", "/api/topology/areas", json("name" to f["newArea"]).also { b -> f["popAreaId"]?.toLongOrNull()?.let { b.put("popAreaId", it) } }).getJSONObject("area").optString("id") else f["areaId"]
                 Api.call(s, "POST", "/api/topology/areas/$into/odps", body)
             } else Api.call(s, "POST", "/api/ftth/${a.path}", body)
         })

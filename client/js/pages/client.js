@@ -4,11 +4,14 @@
 import { store } from '../core/store.js';
 import { setPageTitle } from '../core/shell.js';
 import { api } from '../utils/api.js';
-import { canSeeJobs, canAssignJobs, canRequestJobs } from '../utils/roles.js';
+import { canSeeJobs, canAssignJobs, canRequestJobs, canEditTopology } from '../utils/roles.js';
 import {
     odpLabel, deviceBadge, serviceBadge, deviceSince, rxText, dueHtml, fmtDay, phoneHtml, directionsHref, openClientForm, changeClients
 } from '../components/clients.js';
-import { assignClientOdp, saveOdp } from '../components/odpPicker.js';
+import { assignClientOdp, saveOdp, canRoute } from '../components/odpPicker.js';
+import { openDropRoute } from '../components/ftth/routeEditor.js';
+import { formatDistance } from '../components/ftth/ftthAssetModel.js';
+import { housePhotosHtml, bindHousePhotos } from '../components/housePhotos.js';
 import { mountOpticalHistory } from '../components/onuHistoryPanels.js';
 import { workHistoryHtml } from '../components/workHistory.js';
 import { openJobForm, jobRowHtml } from '../components/jobForm.js';
@@ -53,6 +56,7 @@ export function renderClientPage({ appView }) {
                 subtitle: esc([c.code, c.area, c.odp && odpLabel(c.odp)].filter(Boolean).join(' · ')),
                 actions: `${job}${data.canEdit ? button('edit', 'edit', 'Edit', 'btn-primary') + button('delete', 'trash', 'Delete', 'btn-danger-outline') : ''}`
             })}
+            ${housePhotosHtml(c, { user, mayDelete: data.canEdit })}
             <div class="grid grid-2">
                 ${card('user', 'Person', kv([
                     ['Phone', phoneHtml(c.phone)], c.phone2 && ['Second phone', phoneHtml(c.phone2)], c.email && ['E-mail', `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`],
@@ -75,10 +79,11 @@ export function renderClientPage({ appView }) {
                 ]), c.network?.onuIndex ? `<a class="btn btn-ghost btn-sm" href="#/olt/${encodeURIComponent(c.network.oltId)}/onu/${encodeURIComponent(c.network.onuIndex)}">Device page ${icon('chevronRight', { size: 14 })}</a>` : '')}
                 ${card('topology', 'Connection', kv([
                     ['Area', text(c.area)], ['ODP', c.odp && `${esc(c.odp)}${c.odpPort ? ` · port ${c.odpPort}` : ''}${c.way?.odpLatitude != null ? ` · <a href="${directionsHref(c.way.odpLatitude, c.way.odpLongitude)}" target="_blank" rel="noopener noreferrer">Directions</a>` : ''}`],
-                    ['ODC', text(c.way?.odc)], ['OTB', text(c.way?.otb)],
+                    c.odpId && ['Drop core', c.dropCore ? esc(formatDistance(c.dropCore.lengthM)) : '<span class="text-tertiary">Not drawn yet</span>'],
+                    c.way?.throughOdp && ['Behind ODP', esc(c.way.throughOdp)], ['ODC', text(c.way?.odc)], ['OTB', text(c.way?.otb)],
                     c.network && ['OLT', c.network.oltName && `<a href="#/olt-details?id=${encodeURIComponent(c.network.oltId)}">${esc(c.network.oltName)}</a>${c.network.pon ? ` · PON ${esc(c.network.pon)}` : ''}`],
                     ['PPPoE account', text(c.pppoeUsername ?? c.pppoeLogin)], c.router && ['Router', esc(c.router)]
-                ]), data.canEdit ? `<button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('mapPin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>${c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}` : '')}
+                ]), `${c.can?.place ? `<button type="button" class="btn btn-sm btn-primary" data-act="odp">${icon('mapPin', { size: 14 })}${c.odpId ? 'Change ODP' : 'Assign to ODP'}</button>` : ''}${canRoute(c) ? `<button type="button" class="btn btn-sm" data-act="drop">${icon('topology', { size: 14 })}${c.dropCore ? 'Drop core route' : 'Draw the drop core'}</button>` : ''}${data.canEdit && c.odpId ? '<button type="button" class="btn btn-sm" data-act="no-odp">Take off the ODP</button>' : ''}`)}
             </div>
             <section class="card" id="client-signal" ${d.state === 'none' ? 'hidden' : ''}></section>
             ${jobs ? `<section class="card"><div class="card-header"><div class="card-header-title">${icon('list')}<h3>Jobs</h3></div></div>${jobs.length ? jobs.map(j => jobRowHtml(j)).join('') : emptyState({ iconName: 'checkCircle', title: 'No open jobs for this client' })}</section>` : ''}
@@ -100,7 +105,13 @@ export function renderClientPage({ appView }) {
         if (!act || !data) return;
         const c = data.customer;
         if (act === 'edit') { if (await openClientForm(id, { canBill: data.canBill })) load(); }
-        else if (act === 'odp') { if (await assignClientOdp(c)) load(); }
+        else if (act === 'odp') {
+            if (!await assignClientOdp(c)) return;
+            await load();
+            // The way of the drop core comes next.
+            if (alive && canRoute(data.customer) && !data.customer.dropCore && await openDropRoute(data.customer, { canAddPole: canEditTopology(user) })) load();
+        }
+        else if (act === 'drop') { if (await openDropRoute(c, { canAddPole: canEditTopology(user) })) load(); }
         else if (act === 'no-odp') {
             if (!await confirmDialog({ title: `Take ${esc(c.name)} off ${esc(odpLabel(c.odp))}?`, message: 'The port becomes free. The device keeps working; only the record changes.', confirmLabel: 'Take off', tone: 'warning' })) return;
             try { await saveOdp([c.id], null); load(); } catch (err) { toast({ title: 'Not changed', message: err.message, tone: 'danger' }); }
@@ -112,6 +123,7 @@ export function renderClientPage({ appView }) {
             try { await api(`/api/ftth/customers/${id}`, { method: 'DELETE' }); toast({ title: 'Client deleted', message: c.name, tone: 'success' }); window.location.hash = '#/clients'; } catch (err) { toast({ title: 'Not deleted', message: err.message, tone: 'danger' }); }
         }
     });
+    bindHousePhotos(page, { client: () => data.customer, reload: load });
     const timer = setInterval(() => { if (!document.hidden && !document.querySelector('.modal-overlay')) load(); }, 30000);
     load();
     return () => { alive = false; clearInterval(timer); history?.destroy?.(); setPageTitle(undefined); };

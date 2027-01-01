@@ -25,6 +25,8 @@ const { createFtthTraceExportRouter } = require('./ftthTraceExport.js');
 const { createFtthImportRouter } = require('./ftthImport.js');
 const { createNetworkItemRouter } = require('./networkItems.js');
 const networkItems = require('../../services/networkItemService.js');
+const cableService = require('../../services/cableService.js');
+const { scopeFor } = require('../../services/popScope.js');
 
 // The map shows the network of the user's areas to every role; the OLT itself
 // (name, PON ports, serials) only to those who work with OLTs.
@@ -115,13 +117,14 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
     }
 
     // The network this user sees, of one OLT or of all of them (only = null).
-    // Boxes without an OLT yet are always part of it. oltIds: the OLTs a box
-    // serves, as far as the user may know them; oltId: the first of them.
+    // What is in an area of another POP area is left out (popScope.js). oltIds:
+    // the OLTs a box serves, as far as the user may know them; oltId: the first.
     async function networkOf(session, only) {
         const mine = only ? [only] : oltStore.getOlts().filter(o => canAccessOlt(session, o));
         const ids = new Set(mine.map(o => o.id));
         const oltId = only?.id ?? null;
         const installed = await ftthSchema.isInstalled();
+        const scope = await scopeFor(session, oltStore);
         const [areas, odps, links, assets, customers, points, cables] = await Promise.all([
             ftthService.listAreas(oltId),
             ftthService.listOdps(oltId),
@@ -129,24 +132,15 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
             installed ? ftthAssetService.listForMap(oltId) : { otbs: [], odcs: [] },
             installed ? ftthAssetService.listCustomers([...ids]) : [],
             installed ? networkItems.listPoints() : [],
-            installed ? networkItems.listCables() : []
+            installed ? cableService.list(scope) : []
         ]);
-        const sees = (olts) => roles.inScopeOfAny(session, olts, oltStore.findOlt);
         const owners = (olts) => { const mineOf = olts.filter(id => ids.has(id)); return { oltId: mineOf[0] ?? null, oltIds: mineOf }; };
-        const boxes = (rows) => rows.filter(r => sees(r.oltIds)).map(r => ({ ...r, ownOltId: r.oltId, ...owners(r.oltIds) }));
-        const visibleOdps = odps.filter(o => sees(o.olts));
+        const boxes = (rows) => rows.filter(r => scope.sees(r.areaId, r.oltId)).map(r => ({ ...r, ownOltId: r.oltId, ...owners(r.oltIds) }));
+        const visibleOdps = odps.filter(o => scope.sees(o.area_id));
         const otbs = boxes(assets.otbs);
         const odcs = boxes(assets.odcs);
-        const seenArea = (id) => id == null || !hiddenAreas.has(id);
-        const hiddenAreas = new Set(areas.filter(a => a.olt_id != null && !sees([a.olt_id])).map(a => a.id));
-        const shownPoints = points.filter(p => seenArea(p.areaId));
-        const shown = {
-            otb: new Set(otbs.map(x => x.id)), odc: new Set(odcs.map(x => x.id)),
-            odp: new Set(visibleOdps.map(x => x.id)), point: new Set(shownPoints.map(x => x.id))
-        };
-        const seenEnd = (kind, id) => kind == null || shown[kind].has(id);
         return {
-            areas: areas.filter(a => !hiddenAreas.has(a.id)).map(a => ({ id: a.id, name: a.name, code: a.code ?? null, description: a.description ?? null, oltId: a.olt_id })),
+            areas: areas.filter(a => scope.sees(a.id)).map(a => ({ id: a.id, pop: scope.popOf(a.id), popAreaId: a.pop_area_id ?? null, name: a.name, code: a.code ?? null, description: a.description ?? null, oltId: a.olt_id })),
             odps: visibleOdps.map(o => {
                 const state = coordState(o.latitude, o.longitude);
                 return {
@@ -164,15 +158,16 @@ function createFtthRouter({ oltStore, ftthService, getOltConnection, now = Date.
                     usedPorts: Number(o.assigned_count) || 0,
                     assignedCount: Number(o.assigned_count) || 0,
                     odcId: o.odc_id ?? null,
+                    parentOdpId: o.parent_odp_id ?? null,
+                    feedPort: o.feed_port ?? null,
                     updatedAt: o.updated_at ?? null
                 };
             }),
             links: allLinks(links, customers),
             ftth: { installed },
             otbs, odcs, customers,
-            points: shownPoints,
-            // A cable shows when at least one end is visible, or none is known.
-            cables: cables.filter(c => (c.fromKind == null && c.toKind == null) || (c.fromKind && seenEnd(c.fromKind, c.fromId)) || (c.toKind && seenEnd(c.toKind, c.toId)))
+            points: points.filter(p => scope.sees(p.areaId)),
+            cables,
         };
     }
 

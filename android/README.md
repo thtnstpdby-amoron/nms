@@ -48,7 +48,7 @@ The rules are in `Roles.kt` and follow `client/js/utils/roles.js` and `oltModule
 | Places on the map, topology page | look at the map | edit | edit clients | edit | look at the map |
 | OLTs and ONUs | no | look | no | everything | look |
 | Routers | no | no | no | everything | look |
-| Users, areas, backup, activity log | no | no | no | yes | no |
+| Users, POP areas, backup, activity log | no | no | no | yes | no |
 
 ## How it works
 
@@ -65,6 +65,7 @@ Every page is native; the app contains no web pages.
 | `InstallScreens.kt` | New installations (place, register the ONU), work history of a client, registration profiles |
 | `MapScreens.kt`, `MapView.kt`, `Sheet.kt` | FTTH map, its drawer, the place picker |
 | `PlaceScreens.kt` | OTB, ODPD, ODC, ODP, closures, poles, topology of all OLTs, CSV. KMZ files are imported on the web page only |
+| `CableScreens.kt` | Cables and cores, port and core of an ODP, choosing the way of a cable or drop core, pictures of the house. Moving a cable from pole to pole is done on the web only |
 | `OdpScreens.kt` | Which client is on which ODP: choose the ODP on the map, tick clients for an ODP, areas |
 | `AlertService.kt` | Alerts in the background |
 | `Live.kt`, `Api.kt`, `Models.kt` | WebSocket, REST calls, data |

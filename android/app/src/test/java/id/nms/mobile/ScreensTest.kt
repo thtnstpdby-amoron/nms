@@ -253,12 +253,95 @@ class ScreensTest {
         assertTrue(texts(app).toString(), "Connect 1 clients" in texts(app))
 
         app.push(AssetScreen(app, Asset.ODP, 1))
-        val loaded = Class.forName("id.nms.mobile.AssetScreen\$Loaded").declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
-        app.top!!.give("data", loaded.newInstance(network, network.find(Asset.ODP, 1), null, null))
+        val loaded = Class.forName("id.nms.mobile.AssetScreen\$Loaded").declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
+        app.top!!.give("data", loaded.newInstance(network, network.find(Asset.ODP, 1), null, null, null))
         val t = texts(app)
         assertTrue(t.toString(), t.containsAll(listOf("Clients", "Change…", "Budi")) && "Assign ONUs" !in t)
-        tap(app, "Change…")
+        assertTrue(t.toString(), t.containsAll(listOf("Gets its signal from", "ODC-1", "Port not written down", "Cable not written down")))
+        page0(app).filterIsInstance<TextView>().last { it.text.toString() == "Change…" }.performClick()
         assertEquals(listOf("Existing clients", "New client", "Take a client off"), menu())
+    }
+
+    private val core = """{"id":31,"number":3,"tube":null,"color":"green","notes":null,"from":{"kind":"odc","id":3,"name":"ODC-1","port":2},"to":{"kind":"odp","id":2,"name":"ODP-2"},"free":false}"""
+    private val freeCore = """{"id":32,"number":4,"tube":null,"color":"brown","notes":null,"from":null,"to":null,"free":true}"""
+
+    @Test fun aCableShowsItsCores() {
+        val app = start(Roles.TECHNICIAN)
+        app.push(CableScreen(app, 9, "FO 24"))
+        val answer = """{"cable":{"id":9,"name":"FO 24","coreCount":24,"lengthM":1250,"path":[[-6.2,106.8],[-6.3,106.8]],"fromKind":"odc","fromId":3,"toKind":"odp","toId":2},"cores":[$core,$freeCore]MORE}"""
+        app.top!!.give("data", JSONObject(answer.replace("MORE", "")))
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("Core 3 · Green", "ODC-1 · Port 2  →  ODP-2", "In use", "Core 4 · Brown", "–  →  –", "1.25 km")))
+        assertFalse("only looks", page(app).any { it.contentDescription == "Actions" })
+        app.top!!.give("data", JSONObject(answer.replace("MORE", ""","boxes":[],"joints":[]""")))
+        tap(app, "Actions")
+        assertEquals(listOf("Edit", "Choose another way", "Delete"), menu())
+        tap(app, "Core 4 · Brown")
+        assertTrue(texts(app).toString(), texts(app).any { it.startsWith("Number") } && "Brown" in texts(app))
+    }
+
+    @Test fun theWayOfACableIsConfirmed() {
+        val app = start(Roles.TECHNICIAN)
+        var sent: org.json.JSONArray? = null
+        app.push(RouteScreen(app, "x", { JSONObject() }, { it.also { p -> sent = p } }))
+        // The second way is a straight line without poles, longer than a span.
+        app.top!!.give("data", JSONObject("""{"from":{"kind":"odp","id":1,"name":"ODP-1","at":[-6.2,106.8]},"to":{"kind":"customer","id":7,"name":"Budi","at":[-6.202,106.8]},"span":120,"current":null,"cables":[],"poles":[{"id":5,"at":[-6.201,106.8001]}],
+            "routes":[{"path":[[-6.2,106.8],[-6.201,106.8001,5],[-6.202,106.8]]},{"path":[[-6.2,106.8],[-6.202,106.8]]}]}"""))
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("Choose the way the cable goes.", "Way 1 · 222 m", "222 m · 1 poles", "Way 2 · 221 m")) && t.none { "red part" in it })
+        val map = page0(app).filterIsInstance<MapView>().first()
+        assertEquals(1, map.dots.size)
+        assertEquals(listOf("from", "to"), map.markers.map { it.key })
+        tap(app, "Way 2 · 221 m")
+        assertTrue(texts(app).toString(), texts(app).any { it.startsWith("The red part has no pole on the map: 1 places") })
+        tap(app, "Way 1 · 222 m")
+        tap(app, "Use this way")
+        for (i in 1..50) { if (sent != null) break; Thread.sleep(20); shadowOf(Looper.getMainLooper()).idle() }
+        assertEquals("the pole stays known", 5, sent!!.getJSONArray(1).getInt(2))
+        assertEquals(0.0, awayFrom(-6.201 to 106.8, -6.2 to 106.8, -6.202 to 106.8), .01)
+        assertEquals(111.3, awayFrom(0.001 to 0.0, 0.0 to -1.0, 0.0 to 1.0), .5)
+    }
+
+    @Test fun theSourceOfAnOdpIsChosen() {
+        val app = start(Roles.LEAD_TECHNICIAN)
+        app.push(FeedScreen(app, network.find(Asset.ODP, 1)!!))
+        val s = app.top!!
+        val started = Class.forName("id.nms.mobile.FeedScreen\$Start").declaredConstructors.first().apply { isAccessible = true }
+        fun set(name: String, v: Any?) = FeedScreen::class.java.getDeclaredField(name).apply { isAccessible = true }.set(s, v)
+        fun get(name: String) = FeedScreen::class.java.getDeclaredField(name).apply { isAccessible = true }.get(s)
+        s.give("start", started.newInstance(network, JSONObject("""{"odcId":3,"parentOdpId":null,"port":2,"core":null}""")))
+        set("problem", null)
+        set("options", JSONObject("""{"ports":{"size":4,"taken":[{"port":1,"name":"x","odpId":2},{"port":2,"name":"ODP-1","odpId":1}]},"current":null,"hasLocation":true,"cables":[{"id":9,"name":"FO 24","coreCount":24,"distanceM":3,"reaches":true,"cores":[$core,$freeCore]}]}"""))
+        s.update()
+        var t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("ODC-1", "Port 2", "3 of 4 free", "FO 24", "24 cores, 1 free · 3 m from this ODP · passes the source too", "New drop core (one core)")) && "Colour of the core this ODP uses" !in t)
+        assertTrue("its ODC has no place", "Set the place of both boxes first." in t)
+        tap(app, "Port 2")
+        assertEquals(listOf("Not known", "Port 2", "Port 3", "Port 4"), menu())
+        tap(app, "ODC-1")
+        assertEquals("not itself", listOf("Not written down", "ODC-1", "ODP-2"), menu())
+        tap(app, "FO 24")
+        t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("Colour of the core this ODP uses", "Green", "3 · In use", "Brown", "4")))
+        tap(app, "3 · In use")
+        assertNull("a used core cannot be taken", get("coreId"))
+        tap(app, "Brown")
+        assertEquals(32L, get("coreId"))
+    }
+
+    @Test fun theHouseIsOnTopOfTheClient() {
+        val app = start(Roles.TECHNICIAN)
+        app.push(ClientScreen(app, 7, "Budi"))
+        fun give(can: Boolean, photos: String, more: String = "") = app.top!!.give("data", JSONObject().put("customer", JSONObject(budi.dropLast(1) + ""","photos":$photos,"can":{"place":$can,"route":$can,"photos":$can}$more}""")).put("canEdit", false).put("canBill", false))
+        give(false, "[]")
+        assertFalse("nothing to show", "House" in texts(app))
+        give(true, "[]")
+        val t = texts(app)
+        assertTrue(t.toString(), t.containsAll(listOf("House", "Camera", "Gallery", "Assign to ODP")) && t.indexOf("House") < t.indexOf("Call"))
+        assertFalse("no place yet", "Draw the drop core" in t)
+        give(true, """[{"id":1,"uploader":"user"},{"id":2,"uploader":"joko"},{"id":3,"uploader":"joko"}]""", ""","odpId":1,"latitude":-6.2,"longitude":106.8,"dropCore":null,"way":{"odpLatitude":-6.2,"odpLongitude":106.81}""")
+        assertTrue(texts(app).toString(), "Camera" !in texts(app) && "Draw the drop core" in texts(app) && "Not drawn yet" in texts(app))
+        assertEquals(3, page(app).count { it.contentDescription?.startsWith("Photo from") == true })
     }
 
     @Test fun theServerIsUpdatedFromTheApp() {
@@ -436,7 +519,7 @@ class ScreensTest {
     @Test fun superAdminCanConnectAndManage() {
         val app = start(Roles.SUPER_ADMIN)
         app.select(Tab.MORE)
-        assertTrue(texts(app).containsAll(listOf("Activity log", "Users", "Areas", "Backup & Restore")))
+        assertTrue(texts(app).containsAll(listOf("Activity log", "Users", "POP areas", "Backup & Restore")))
         app.select(Tab.OLTS)
         tap(app, "OLT-A")
         assertTrue(texts(app).containsAll(listOf("Topology", "PON ports", "New ONUs", "Register ONU", "Profiles & VLAN", "Change history")))
@@ -629,7 +712,7 @@ class ScreensTest {
         assertEquals("/api/alerts?state=open&limit=100", path())
         tap(app, "Client without an ONU 1")
         tap(app, "Open"); pick("All")
-        tap(app, "All areas"); assertEquals(listOf("All areas", "North", "South"), menu()); pick("South")
+        tap(app, "All POP areas"); assertEquals(listOf("All POP areas", "North", "South"), menu()); pick("South")
         tap(app, "All devices"); pick("OLT-A")
         tap(app, "Any time"); pick("Last 7 days")
         assertEquals("/api/alerts?state=all&category=ONU_DELETED&area=South&device=olt%3A1&days=7&limit=50", path())

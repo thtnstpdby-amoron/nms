@@ -30,7 +30,7 @@ export function renderNotificationsPage({ appView }) {
                 <div class="toolbar">
                     <div class="segmented" id="ntf-state" role="group" aria-label="State">${STATES.map(([v, l]) => `<button type="button" data-state="${v}">${l}</button>`).join('')}</div>
                     ${searchInputHtml({ id: 'ntf-search', placeholder: 'Client, ONU, message…' })}
-                    <select id="ntf-area" class="input-field input-sm" aria-label="Area"></select>
+                    <select id="ntf-area" class="input-field input-sm" aria-label="POP area"></select>
                     <select id="ntf-device" class="input-field input-sm" aria-label="Device"></select>
                     <select id="ntf-days" class="input-field input-sm" aria-label="Period">${PERIODS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
                 </div>
@@ -76,7 +76,7 @@ export function renderNotificationsPage({ appView }) {
 
         const option = (v, l) => `<option value="${esc(v)}">${esc(l)}</option>`;
         const areas = data?.areas ?? [];
-        set($('area'), option('', 'All areas') + [...new Set([...areas, filter.area].filter(Boolean))].map(a => option(a, a)).join(''));
+        set($('area'), option('', 'All POP areas') + [...new Set([...areas, filter.area].filter(Boolean))].map(a => option(a, a)).join(''));
         $('area').value = filter.area;
         set($('device'), option('', 'All devices') + (store.olts || []).map(o => option(`olt:${o.id}`, `OLT · ${o.name}`)).join('') + (store.routers || []).map(r => option(`router:${r.id}`, `Router · ${r.name}`)).join(''));
         $('device').value = filter.device;

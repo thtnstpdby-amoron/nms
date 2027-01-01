@@ -6,7 +6,7 @@
 //   ODP  = ftth_customers.odp_id, or, when the customer has none, the
 //          Topology link of its bound ONU (onus.odp_id). The 2B triggers
 //          forbid the two from disagreeing.
-//   ODC  = odps.odc_id         OTB = ftth_odcs.otb_id
+//   ODC  = odps.odc_id, or that of the ODP it hangs on.         OTB = ftth_odcs.otb_id
 //   OLT  = the customer's own OLT (always known).
 // A missing link is reported as "not_linked" with the reason. Nothing is
 // guessed from distance, PON or ONU numbers.
@@ -38,9 +38,9 @@ async function loadTraceRows(customerId, db = pool) {
         : (await db.query(`SELECT onu_index, odp_id FROM onus WHERE olt_id = $1 AND onu_index = $2`, [c.olt_id, c.onu_index])).rows[0] ?? null;
     const odpId = c.odp_id ?? onu?.odp_id ?? null;
     const odp = odpId == null ? null : (await db.query(
-        `SELECT o.id, o.name, o.latitude, o.longitude, o.splitter_ports, o.odc_id, a.name AS area_name, a.olt_id,
+        `SELECT o.id, o.name, o.latitude, o.longitude, o.splitter_ports, ftth_odp_odc(o.id) AS odc_id, up.name AS through, o.feed_port, a.name AS area_name, a.olt_id,
                 ftth_odp_used(o.id) AS used
-           FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE o.id = $1`, [odpId])).rows[0] ?? null;
+           FROM odps o JOIN olt_areas a ON a.id = o.area_id LEFT JOIN odps up ON up.id = o.parent_odp_id WHERE o.id = $1`, [odpId])).rows[0] ?? null;
     const odc = odp?.odc_id == null ? null
         : (await db.query(`SELECT id, code, name, latitude, longitude, status, otb_id, capacity_ports FROM ftth_odcs WHERE id = $1`, [odp.odc_id])).rows[0] ?? null;
     const otb = odc?.otb_id == null ? null
@@ -111,6 +111,8 @@ function assembleTrace({ customer: c, onu, odp, odc, otb }, olt, live) {
         if (source === 'onu') notes.push({ code: 'ODP_FROM_ONU', message: `The customer has no ODP of its own; ODP “${odp.name}” comes from the Topology link of its ONU.` });
         else if (onu && onu.odp_id == null) notes.push({ code: 'ONU_WITHOUT_ODP', message: `The ONU is not linked to an ODP in Topology. You can link it to “${odp.name}” there (Topology → Assign ONU).` });
     }
+
+    if (odp?.through) notes.push({ code: 'THROUGH_ODP', message: `ODP “${odp.name}” gets its light from ODP “${odp.through}”${odp.feed_port ? `, port ${odp.feed_port}` : ''}.` });
 
     /* ODC */
     let odcHop;

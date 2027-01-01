@@ -618,6 +618,13 @@ CREATE INDEX IF NOT EXISTS idx_ftth_odcs_coords ON ftth_odcs (latitude, longitud
 -- ---------------------------------------------------------------- ODP -> ODC (existing table, one nullable column)
 ALTER TABLE odps ADD COLUMN IF NOT EXISTS odc_id INTEGER REFERENCES ftth_odcs (id) ON DELETE RESTRICT;
 CREATE INDEX IF NOT EXISTS idx_odps_odc_id ON odps (odc_id) WHERE odc_id IS NOT NULL;
+-- Or behind another ODP, on one of its splitter ports (2027-01-02). feed_port:
+-- the output port of that ODC, or the splitter port of that ODP.
+ALTER TABLE odps ADD COLUMN IF NOT EXISTS parent_odp_id INTEGER REFERENCES odps (id);
+ALTER TABLE odps ADD COLUMN IF NOT EXISTS feed_port INTEGER CHECK (feed_port IS NULL OR feed_port BETWEEN 1 AND 1024);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_odps_odc_port ON odps (odc_id, feed_port) WHERE odc_id IS NOT NULL AND feed_port IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_odps_parent_port ON odps (parent_odp_id, feed_port) WHERE parent_odp_id IS NOT NULL AND feed_port IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_odps_parent ON odps (parent_odp_id) WHERE parent_odp_id IS NOT NULL;
 
 -- An ODC can feed ODPs of several OLTs, and an ODP can have clients of several
 -- OLTs: which OLT a box belongs to follows from the clients (see the end of
@@ -701,7 +708,8 @@ CREATE OR REPLACE FUNCTION ftth_odp_used(p_odp_id INTEGER) RETURNS INTEGER LANGU
           + (SELECT count(*) FROM onus u
               WHERE u.odp_id = p_odp_id
                 AND NOT EXISTS (SELECT 1 FROM ftth_customers c
-                                 WHERE c.olt_id = u.olt_id AND c.onu_index = u.onu_index AND c.odp_id = p_odp_id)))::int
+                                 WHERE c.olt_id = u.olt_id AND c.onu_index = u.onu_index AND c.odp_id = p_odp_id))
+          + (SELECT count(*) FROM odps k WHERE k.parent_odp_id = p_odp_id))::int        -- ODPs behind it
 $$;
 
 CREATE OR REPLACE FUNCTION ftth_require_read_committed() RETURNS void LANGUAGE plpgsql AS $$
@@ -794,6 +802,10 @@ BEGIN
 
     PERFORM ftth_require_read_committed();
     SELECT splitter_ports INTO size FROM odps WHERE id = NEW.odp_id FOR NO KEY UPDATE;
+    IF NEW.odp_port IS NOT NULL AND EXISTS (SELECT 1 FROM odps WHERE parent_odp_id = NEW.odp_id AND feed_port = NEW.odp_port) THEN
+        RAISE EXCEPTION 'Port % of ODP % feeds another ODP', NEW.odp_port, NEW.odp_id
+            USING ERRCODE = '23514', CONSTRAINT = 'ftth_port_feeds_odp';
+    END IF;
     IF size IS NULL THEN
         RETURN NULL;
     END IF;
@@ -880,6 +892,10 @@ BEGIN
         IF max_port > NEW.splitter_ports THEN
             RAISE EXCEPTION 'ODP % has a customer on port %; splitter cannot be set to %', NEW.id, max_port, NEW.splitter_ports
                 USING ERRCODE = '23514', CONSTRAINT = 'odps_splitter_port_out_of_range';
+        END IF;
+        IF EXISTS (SELECT 1 FROM odps WHERE parent_odp_id = NEW.id AND feed_port > NEW.splitter_ports) THEN
+            RAISE EXCEPTION 'ODP % feeds another ODP from a port above %', NEW.id, NEW.splitter_ports
+                USING ERRCODE = '23514', CONSTRAINT = 'ftth_feed_port_in_range';
         END IF;
     END IF;
     RETURN NEW;
@@ -1090,10 +1106,12 @@ BEGIN
 END $$;
 
 CREATE OR REPLACE FUNCTION ftth_odp_olts(p_odp_id INTEGER) RETURNS TEXT[] LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE below AS (       -- the ODP and those behind it
+        SELECT p_odp_id AS id UNION SELECT o.id FROM odps o JOIN below b ON o.parent_odp_id = b.id)
     SELECT COALESCE(array_agg(x.olt_id ORDER BY x.olt_id), '{}') FROM (
         SELECT a.olt_id FROM odps o JOIN olt_areas a ON a.id = o.area_id WHERE o.id = p_odp_id AND a.olt_id IS NOT NULL
-        UNION SELECT c.olt_id FROM ftth_customers c WHERE c.odp_id = p_odp_id
-        UNION SELECT u.olt_id FROM onus u WHERE u.odp_id = p_odp_id) x
+        UNION SELECT c.olt_id FROM ftth_customers c JOIN below b ON c.odp_id = b.id
+        UNION SELECT u.olt_id FROM onus u JOIN below b ON u.odp_id = b.id) x
 $$;
 CREATE OR REPLACE FUNCTION ftth_odc_olts(p_odc_id INTEGER) RETURNS TEXT[] LANGUAGE sql STABLE AS $$
     SELECT COALESCE(array_agg(x.olt_id ORDER BY x.olt_id), '{}') FROM (
@@ -1189,3 +1207,282 @@ ALTER TABLE jobs ADD CONSTRAINT jobs_type_check CHECK (type IN ('installation', 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_serial TEXT;              -- the ONU registered from this job
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_registered_at TIMESTAMPTZ;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS onu_registered_by TEXT;
+
+
+-- ============================================================
+-- Cables with their fibre cores, POP areas and house pictures (2027-01-02).
+--
+-- POP area: an area of the user and device management (table areas). An area
+-- of the map (olt_areas) belongs to one: that of its OLT when it has one, else
+-- pop_area_id. Without one only SA(HAL) sees what is in it.
+--
+-- A cable is the sheath with its path; its cores are in ftth_cores. A point of
+-- the path is [latitude, longitude] or [latitude, longitude, pole id]. What a
+-- cable is fixed to takes it along when it moves. One core = a drop core.
+-- ============================================================
+BEGIN;
+
+ALTER TABLE olt_areas ADD COLUMN IF NOT EXISTS pop_area_id INTEGER REFERENCES areas (id) ON DELETE SET NULL;
+
+ALTER TABLE ftth_cables ADD COLUMN IF NOT EXISTS area_id INTEGER REFERENCES olt_areas (id) ON DELETE SET NULL;   -- only while an end is not known
+ALTER TABLE ftth_cables ADD COLUMN IF NOT EXISTS path_edited BOOLEAN NOT NULL DEFAULT false;     -- drawn by a user: an import leaves it alone
+ALTER TABLE ftth_cables ADD COLUMN IF NOT EXISTS snapped BOOLEAN NOT NULL DEFAULT false;         -- put on the poles (cableService.adopt)
+ALTER TABLE ftth_cables DROP CONSTRAINT IF EXISTS ftth_cables_to_kind_check;
+ALTER TABLE ftth_cables ADD CONSTRAINT ftth_cables_to_kind_check CHECK (to_kind IS NULL OR to_kind IN ('otb', 'odc', 'odp', 'point', 'customer'));
+
+-- Cores. to: the box or client the core feeds. from: where its light comes
+-- from: a port of a box, or (from_core_id) a core of another cable joined to
+-- it at that place. For a core that feeds an ODP or a client the source is
+-- written down with the ODP or client; the triggers below copy it here.
+CREATE TABLE IF NOT EXISTS ftth_cores (
+    id           SERIAL PRIMARY KEY,
+    cable_id     INTEGER NOT NULL REFERENCES ftth_cables (id) ON DELETE CASCADE,
+    number       INTEGER NOT NULL CHECK (number BETWEEN 1 AND 9999),
+    tube         INTEGER CHECK (tube IS NULL OR tube BETWEEN 1 AND 100),
+    color        TEXT NOT NULL CHECK (color IN ('blue', 'orange', 'green', 'brown', 'grey', 'white', 'red', 'black', 'yellow', 'violet', 'pink', 'aqua')),
+    from_kind    TEXT CHECK (from_kind IS NULL OR from_kind IN ('otb', 'odc', 'odp', 'point')),
+    from_id      INTEGER,
+    from_port    INTEGER CHECK (from_port IS NULL OR from_port BETWEEN 1 AND 1024),
+    from_core_id INTEGER REFERENCES ftth_cores (id) ON DELETE SET NULL,
+    to_kind      TEXT CHECK (to_kind IS NULL OR to_kind IN ('otb', 'odc', 'odp', 'point', 'customer')),
+    to_id        INTEGER,
+    notes        TEXT CHECK (notes IS NULL OR length(notes) <= 500),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ftth_cores_number_key UNIQUE (cable_id, number) DEFERRABLE INITIALLY IMMEDIATE,
+    CONSTRAINT ftth_cores_ends CHECK ((from_kind IS NULL) = (from_id IS NULL) AND (to_kind IS NULL) = (to_id IS NULL)
+        AND (from_port IS NULL OR from_kind IS NOT NULL) AND (from_core_id IS NULL OR from_port IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_cores_to ON ftth_cores (to_kind, to_id) WHERE to_kind IN ('odp', 'customer');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_cores_joint ON ftth_cores (from_core_id) WHERE from_core_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ftth_cores_port ON ftth_cores (from_kind, from_id, from_port) WHERE from_port IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ftth_cores_from ON ftth_cores (from_kind, from_id);
+
+CREATE OR REPLACE FUNCTION ftth_core_color(n INTEGER) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+    SELECT (ARRAY['blue', 'orange', 'green', 'brown', 'grey', 'white', 'red', 'black', 'yellow', 'violet', 'pink', 'aqua'])[(n - 1) % 12 + 1]
+$$;
+
+-- The first core of a chain of joined cores, and the last.
+CREATE OR REPLACE FUNCTION ftth_core_root(p_core INTEGER) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE up AS (SELECT id, from_core_id FROM ftth_cores WHERE id = p_core
+        UNION SELECT c.id, c.from_core_id FROM ftth_cores c JOIN up ON c.id = up.from_core_id)
+    SELECT id FROM up WHERE from_core_id IS NULL
+$$;
+CREATE OR REPLACE FUNCTION ftth_core_last(p_core INTEGER) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE down AS (SELECT p_core AS id UNION SELECT c.id FROM ftth_cores c JOIN down ON c.from_core_id = down.id)
+    SELECT d.id FROM down d WHERE NOT EXISTS (SELECT 1 FROM ftth_cores c WHERE c.from_core_id = d.id)
+$$;
+
+-- Metres along a path (same formula and radius as utils/geo.js).
+CREATE OR REPLACE FUNCTION ftth_path_length(p_path JSONB) RETURNS INTEGER LANGUAGE sql IMMUTABLE AS $$
+    SELECT COALESCE(round(sum(2 * 6371008.8 * asin(least(1, sqrt(
+               power(sin(radians(b.lat - a.lat) / 2), 2) + cos(radians(a.lat)) * cos(radians(b.lat)) * power(sin(radians(b.lng - a.lng) / 2), 2)))))), 0)::int
+      FROM (SELECT n, (p ->> 0)::float8 AS lat, (p ->> 1)::float8 AS lng FROM jsonb_array_elements(p_path) WITH ORDINALITY AS x (p, n)) a
+      JOIN (SELECT n, (p ->> 0)::float8 AS lat, (p ->> 1)::float8 AS lng FROM jsonb_array_elements(p_path) WITH ORDINALITY AS x (p, n)) b ON b.n = a.n + 1
+$$;
+
+-- The area of the nearest ODP or ODC: for what has no area of its own.
+CREATE OR REPLACE FUNCTION ftth_area_near(p_lat FLOAT8, p_lng FLOAT8) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+    SELECT b.area_id FROM (SELECT area_id, latitude, longitude FROM odps UNION ALL SELECT area_id, latitude, longitude FROM ftth_odcs) b
+      JOIN olt_areas a ON a.id = b.area_id
+     WHERE b.latitude IS NOT NULL AND p_lat IS NOT NULL
+     ORDER BY power(b.latitude - p_lat, 2) + power((b.longitude - p_lng) * cos(radians(p_lat)), 2) LIMIT 1
+$$;
+CREATE OR REPLACE FUNCTION ftth_fill_area() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.area_id IS NULL THEN NEW.area_id := ftth_area_near(NEW.latitude, NEW.longitude); END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_points_area BEFORE INSERT OR UPDATE OF area_id, latitude, longitude ON ftth_points FOR EACH ROW EXECUTE FUNCTION ftth_fill_area();
+CREATE OR REPLACE TRIGGER trg_ftth_odcs_area BEFORE INSERT OR UPDATE OF area_id, latitude, longitude ON ftth_odcs FOR EACH ROW EXECUTE FUNCTION ftth_fill_area();
+CREATE OR REPLACE TRIGGER trg_ftth_otbs_area BEFORE INSERT OR UPDATE OF area_id, latitude, longitude ON ftth_otbs FOR EACH ROW EXECUTE FUNCTION ftth_fill_area();
+
+CREATE OR REPLACE FUNCTION ftth_cable_before() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.length_m := ftth_path_length(NEW.path);
+    NEW.area_id := CASE WHEN NEW.from_kind IS NULL OR NEW.to_kind IS NULL
+        THEN ftth_area_near((NEW.path #>> '{0,0}')::float8, (NEW.path #>> '{0,1}')::float8) END;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_cables_before BEFORE INSERT OR UPDATE OF path, from_kind, to_kind, area_id ON ftth_cables
+    FOR EACH ROW EXECUTE FUNCTION ftth_cable_before();
+
+-- As many cores as the cable has, with the usual colours; 12 in a tube. Cores
+-- in use are never removed.
+CREATE OR REPLACE FUNCTION ftth_make_cores() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    have INTEGER;
+BEGIN
+    IF NEW.core_count IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT count(*) INTO have FROM ftth_cores WHERE cable_id = NEW.id;
+    IF have < NEW.core_count THEN
+        INSERT INTO ftth_cores (cable_id, number, tube, color)
+        SELECT NEW.id, n, CASE WHEN NEW.core_count > 12 THEN (n - 1) / 12 + 1 END, ftth_core_color(n)
+          FROM generate_series(1, 9999) n
+         WHERE NOT EXISTS (SELECT 1 FROM ftth_cores c WHERE c.cable_id = NEW.id AND c.number = n)
+         ORDER BY n LIMIT NEW.core_count - have;
+        IF NEW.core_count > 12 AND have > 0 AND have <= 12 THEN
+            UPDATE ftth_cores SET tube = (number - 1) / 12 + 1 WHERE cable_id = NEW.id AND tube IS NULL AND number <= 1200;
+        END IF;
+    ELSIF have > NEW.core_count THEN
+        DELETE FROM ftth_cores WHERE id IN (
+            SELECT c.id FROM ftth_cores c
+             WHERE c.cable_id = NEW.id AND c.from_kind IS NULL AND c.to_kind IS NULL AND NOT EXISTS (SELECT 1 FROM ftth_cores j WHERE j.from_core_id = c.id)
+             ORDER BY c.number DESC LIMIT have - NEW.core_count);
+        IF (SELECT count(*) FROM ftth_cores WHERE cable_id = NEW.id) > NEW.core_count THEN
+            RAISE EXCEPTION 'Cable % has more than % cores in use', NEW.id, NEW.core_count USING ERRCODE = '23514', CONSTRAINT = 'ftth_cores_in_use';
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_cables_cores AFTER INSERT OR UPDATE OF core_count ON ftth_cables FOR EACH ROW EXECUTE FUNCTION ftth_make_cores();
+INSERT INTO ftth_cores (cable_id, number, tube, color)
+SELECT c.id, n, CASE WHEN c.core_count > 12 THEN (n - 1) / 12 + 1 END, ftth_core_color(n)
+  FROM ftth_cables c, generate_series(1, c.core_count) n
+ WHERE c.core_count IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ftth_cores x WHERE x.cable_id = c.id);
+
+-- Where an ODP gets its light from: an ODC or another ODP, never both, and a
+-- port only together with its box.
+CREATE OR REPLACE FUNCTION ftth_odp_feed_before() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.odc_id IS NOT NULL AND NEW.odc_id IS DISTINCT FROM OLD.odc_id AND NEW.parent_odp_id IS NOT DISTINCT FROM OLD.parent_odp_id THEN
+            NEW.parent_odp_id := NULL;
+        END IF;
+        -- A port number belongs to one box.
+        IF (NEW.odc_id, NEW.parent_odp_id) IS DISTINCT FROM (OLD.odc_id, OLD.parent_odp_id) AND NEW.feed_port IS NOT DISTINCT FROM OLD.feed_port THEN
+            NEW.feed_port := NULL;
+        END IF;
+    END IF;
+    IF NEW.parent_odp_id IS NOT NULL THEN
+        IF NEW.odc_id IS NOT NULL THEN
+            RAISE EXCEPTION 'An ODP hangs on an ODC or on another ODP' USING ERRCODE = '23514', CONSTRAINT = 'ftth_odp_one_source';
+        END IF;
+        IF EXISTS (WITH RECURSIVE up AS (SELECT NEW.parent_odp_id AS id UNION SELECT o.parent_odp_id FROM odps o JOIN up ON o.id = up.id WHERE o.parent_odp_id IS NOT NULL)
+                   SELECT 1 FROM up WHERE id = NEW.id) THEN
+            RAISE EXCEPTION 'ODP % would hang on itself', NEW.id USING ERRCODE = '23514', CONSTRAINT = 'ftth_odp_loop';
+        END IF;
+    ELSIF NEW.odc_id IS NULL THEN
+        NEW.feed_port := NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER trg_odps_feed_before BEFORE INSERT OR UPDATE OF odc_id, parent_odp_id, feed_port ON odps FOR EACH ROW EXECUTE FUNCTION ftth_odp_feed_before();
+
+CREATE OR REPLACE FUNCTION ftth_odp_feed_after() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    size INTEGER;
+    feed INTEGER;
+BEGIN
+    IF NEW.parent_odp_id IS NOT NULL THEN
+        PERFORM ftth_assert_odp_capacity(NEW.parent_odp_id);
+        IF EXISTS (SELECT 1 FROM ftth_customers WHERE odp_id = NEW.parent_odp_id AND odp_port = NEW.feed_port) THEN
+            RAISE EXCEPTION 'Port % is used by a client', NEW.feed_port USING ERRCODE = '23514', CONSTRAINT = 'ftth_feed_port_taken';
+        END IF;
+        SELECT splitter_ports INTO size FROM odps WHERE id = NEW.parent_odp_id;
+    ELSIF NEW.odc_id IS NOT NULL THEN
+        SELECT capacity_ports INTO size FROM ftth_odcs WHERE id = NEW.odc_id;
+    END IF;
+    IF NEW.feed_port > size THEN
+        RAISE EXCEPTION 'Port % does not exist there', NEW.feed_port USING ERRCODE = '23514', CONSTRAINT = 'ftth_feed_port_in_range';
+    END IF;
+    SELECT id INTO feed FROM ftth_cores WHERE to_kind = 'odp' AND to_id = NEW.id;
+    IF feed IS NOT NULL THEN
+        UPDATE ftth_cores SET from_kind = CASE WHEN NEW.odc_id IS NOT NULL THEN 'odc' WHEN NEW.parent_odp_id IS NOT NULL THEN 'odp' END,
+               from_id = COALESCE(NEW.odc_id, NEW.parent_odp_id), from_port = NEW.feed_port, updated_at = now()
+         WHERE id = ftth_core_root(feed);
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER trg_odps_feed_after AFTER INSERT OR UPDATE OF odc_id, parent_odp_id, feed_port ON odps FOR EACH ROW EXECUTE FUNCTION ftth_odp_feed_after();
+
+-- The ODC an ODP hangs on, also through other ODPs.
+CREATE OR REPLACE FUNCTION ftth_odp_odc(p_odp_id INTEGER) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE up AS (SELECT id, parent_odp_id, odc_id FROM odps WHERE id = p_odp_id
+        UNION SELECT o.id, o.parent_odp_id, o.odc_id FROM odps o JOIN up ON o.id = up.parent_odp_id)
+    SELECT odc_id FROM up WHERE odc_id IS NOT NULL LIMIT 1
+$$;
+
+-- Port numbers in use on an ODP: by clients, and by ODPs behind it.
+CREATE OR REPLACE FUNCTION ftth_odp_taken(p_odp_id INTEGER) RETURNS INTEGER[] LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(array_agg(x.port ORDER BY x.port), '{}') FROM (
+        SELECT odp_port AS port FROM ftth_customers WHERE odp_id = p_odp_id AND odp_port IS NOT NULL
+        UNION SELECT feed_port FROM odps WHERE parent_odp_id = p_odp_id AND feed_port IS NOT NULL) x
+$$;
+
+-- The drop core of a client goes with its place on the ODP: another ODP needs
+-- another cable.
+CREATE OR REPLACE FUNCTION ftth_customer_cable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        DELETE FROM ftth_cables WHERE to_kind = 'customer' AND to_id = OLD.id;
+    ELSIF NEW.odp_id IS DISTINCT FROM OLD.odp_id THEN
+        DELETE FROM ftth_cables WHERE to_kind = 'customer' AND to_id = NEW.id;
+    ELSIF NEW.odp_port IS DISTINCT FROM OLD.odp_port THEN
+        UPDATE ftth_cores SET from_port = NEW.odp_port, updated_at = now() WHERE to_kind = 'customer' AND to_id = NEW.id AND from_core_id IS NULL;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_customers_cable AFTER DELETE OR UPDATE OF odp_id, odp_port ON ftth_customers FOR EACH ROW EXECUTE FUNCTION ftth_customer_cable();
+
+-- A deleted box leaves the cores too (the cables: see above). A deleted pole
+-- leaves a turning point.
+CREATE OR REPLACE FUNCTION ftth_release_cores() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE ftth_cores SET from_kind = NULL, from_id = NULL, from_port = NULL, from_core_id = NULL, updated_at = now() WHERE from_kind = TG_ARGV[0] AND from_id = OLD.id;
+    UPDATE ftth_cores SET to_kind = NULL, to_id = NULL, updated_at = now() WHERE to_kind = TG_ARGV[0] AND to_id = OLD.id;
+    IF TG_ARGV[0] = 'point' THEN
+        UPDATE ftth_cables SET path = (SELECT jsonb_agg(CASE WHEN p -> 2 = to_jsonb(OLD.id) THEN p - 2 ELSE p END ORDER BY n) FROM jsonb_array_elements(path) WITH ORDINALITY AS x (p, n))
+         WHERE jsonb_path_exists(path, 'strict $[*] ? (@[2] == $id)', jsonb_build_object('id', OLD.id));
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER trg_ftth_cores_otb   AFTER DELETE ON ftth_otbs   FOR EACH ROW EXECUTE FUNCTION ftth_release_cores('otb');
+CREATE OR REPLACE TRIGGER trg_ftth_cores_odc   AFTER DELETE ON ftth_odcs   FOR EACH ROW EXECUTE FUNCTION ftth_release_cores('odc');
+CREATE OR REPLACE TRIGGER trg_ftth_cores_odp   AFTER DELETE ON odps        FOR EACH ROW EXECUTE FUNCTION ftth_release_cores('odp');
+CREATE OR REPLACE TRIGGER trg_ftth_cores_point AFTER DELETE ON ftth_points FOR EACH ROW EXECUTE FUNCTION ftth_release_cores('point');
+
+-- A cable goes along with its boxes and poles.
+CREATE OR REPLACE FUNCTION ftth_move_cables() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    here JSONB := jsonb_build_array(NEW.latitude, NEW.longitude);
+BEGIN
+    UPDATE ftth_cables SET path = jsonb_set(path, '{0}', here), updated_at = now() WHERE from_kind = TG_ARGV[0] AND from_id = NEW.id;
+    UPDATE ftth_cables SET path = jsonb_set(path, '{-1}', here), updated_at = now() WHERE to_kind = TG_ARGV[0] AND to_id = NEW.id;
+    IF TG_ARGV[0] = 'point' THEN
+        UPDATE ftth_cables SET updated_at = now(), path = (SELECT jsonb_agg(CASE WHEN p -> 2 = to_jsonb(NEW.id) THEN here || to_jsonb(NEW.id) ELSE p END ORDER BY n) FROM jsonb_array_elements(path) WITH ORDINALITY AS x (p, n))
+         WHERE jsonb_path_exists(path, 'strict $[*] ? (@[2] == $id)', jsonb_build_object('id', NEW.id));
+    END IF;
+    RETURN NULL;
+END $$;
+DO $$
+DECLARE
+    x RECORD;
+BEGIN
+    FOR x IN SELECT * FROM (VALUES ('ftth_otbs', 'otb'), ('ftth_odcs', 'odc'), ('odps', 'odp'), ('ftth_points', 'point'), ('ftth_customers', 'customer')) v (tab, kind) LOOP
+        EXECUTE format('CREATE OR REPLACE TRIGGER trg_ftth_move_cables AFTER UPDATE OF latitude, longitude ON %I FOR EACH ROW
+            WHEN (NEW.latitude IS NOT NULL AND (NEW.latitude, NEW.longitude) IS DISTINCT FROM (OLD.latitude, OLD.longitude)) EXECUTE FUNCTION ftth_move_cables(%L)', x.tab, x.kind);
+    END LOOP;
+END $$;
+
+-- What was there before gets its area now (the triggers fill it in).
+UPDATE ftth_odcs SET area_id = NULL WHERE area_id IS NULL AND latitude IS NOT NULL;
+UPDATE ftth_otbs SET area_id = NULL WHERE area_id IS NULL AND latitude IS NOT NULL;
+UPDATE ftth_points SET area_id = NULL WHERE area_id IS NULL;
+UPDATE ftth_cables SET area_id = NULL WHERE area_id IS NULL AND (from_kind IS NULL OR to_kind IS NULL);
+
+-- Pictures of the client's house. In the database, like those of the jobs.
+CREATE TABLE IF NOT EXISTS customer_files (
+    id            SERIAL PRIMARY KEY,
+    customer_id   INTEGER NOT NULL REFERENCES ftth_customers (id) ON DELETE CASCADE,
+    mime          TEXT NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+    size          INTEGER NOT NULL,
+    data          BYTEA NOT NULL,
+    uploaded_by   INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    uploaded_name TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_customer_files_customer ON customer_files (customer_id);
+
+COMMIT;

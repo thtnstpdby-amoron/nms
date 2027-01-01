@@ -54,7 +54,7 @@ function oltFormFields(olt = {}) {
             ],
         },
         { id: 'o-community', label: 'SNMP Community', placeholder: 'SNMP Community', type: 'text', value: olt.community },
-        { id: 'o-area', label: 'Area', placeholder: 'Area', type: 'datalist', options: areaOptions, value: olt.area },
+        { id: 'o-area', label: 'POP area', placeholder: 'POP area', type: 'datalist', options: areaOptions, value: olt.area },
         {
             id: 'o-vendor',
             label: 'Vendor',
@@ -151,7 +151,7 @@ async function openEditOltWindow(olt) {
             </div>
 
             <div class="input-group mb-sm w-fill">
-                <label class="text-small text-muted mb-xs" style="display:block;">Area</label>
+                <label class="text-small text-muted mb-xs" style="display:block;">POP area</label>
                 <input class="input-field w-fill o-area" list="olt-edit-areas-${escapeAttr(olt.id)}" value="${escapeAttr(olt.area)}">
                 <datalist id="olt-edit-areas-${escapeAttr(olt.id)}">
                     ${(store.areas || []).map(a => `<option value="${escapeAttr(a)}"></option>`).join('')}
@@ -235,7 +235,7 @@ async function openEditOltWindow(olt) {
         routerList.replaceChildren();
 
         if (!routers.length) {
-            routerList.textContent = 'No routers are available in your assigned areas.';
+            routerList.textContent = 'No routers are available in your POP areas.';
         } else {
             routers.forEach(router => {
                 const label = document.createElement('label');

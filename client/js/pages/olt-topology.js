@@ -6,7 +6,7 @@ import { createLocationPicker } from '../components/locationPicker.js';
 import { openAssignClients } from '../components/assignClients.js';
 import { saveOdp } from '../components/odpPicker.js';
 import { clientHref, deviceBadge, loadClients } from '../components/clients.js';
-import { canEditTopology, canSeeCustomers } from '../utils/roles.js';
+import { canEditTopology, canSeeCustomers, isSuperAdmin } from '../utils/roles.js';
 import { formatMac } from '../utils/formatters.js';
 import { isConflict, showConflictNotice } from '../components/conflictNotice.js';
 
@@ -149,7 +149,7 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
     function renderAreaRows() {
         areasBody.innerHTML = areas.length ? areas.map(area => `
             <tr data-area-id="${area.id}" class="data-row${String(area.id) === String(selectedAreaId) ? ' row-selected' : ''}" style="cursor:pointer;">
-                <td>${escapeHtml(area.name)}${area.olt_id == null ? ' <span class="text-muted text-small">(no fixed OLT)</span>' : ''}</td>
+                <td>${escapeHtml(area.name)}${area.pop ? ` <span class="text-muted text-small">· ${escapeHtml(area.pop)}</span>` : ''}${area.olt_id == null ? ' <span class="text-muted text-small">(no fixed OLT)</span>' : ''}</td>
                 <td class="text-muted">${escapeHtml(area.description) || '-'}</td>
                 ${canEdit ? `
                 <td class="table-actions">
@@ -170,7 +170,9 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
         }
     }
 
-    function openAreaForm(area = null) {
+    async function openAreaForm(area = null) {
+        const pops = (await request('/api/areas').catch(() => ({}))).list ?? [];
+        const choose = pops.length > 1 || (pops.length && isSuperAdmin(store.currentUser));
         openFormWindow({
             title: area ? `Edit Area: ${area.name}` : 'Add Area',
             fields: [
@@ -178,12 +180,14 @@ export function renderOltTopologyPage({ appView, routerId: oltId }) {
                 { id: 'area-description', label: 'Description', value: area?.description || '' },
                 { id: 'area-olt', label: 'Its ODPs belong to', type: 'select', value: area && area.olt_id != null ? 'fixed' : 'clients', options: [
                     { value: 'clients', label: 'The OLT of their clients' }, { value: 'fixed', label: 'Always this OLT' }] },
+                ...(choose ? [{ id: 'area-pop', label: 'POP area (an area of an OLT always has that of the OLT)', type: 'select', value: area?.pop_area_id ?? '', options: [{ value: '', label: isSuperAdmin(store.currentUser) ? 'Not yet (only SA(HAL) sees it)' : 'Choose…' }, ...pops.map(p => ({ value: p.id, label: p.name }))] }] : []),
             ],
             saveText: area ? 'Save Area' : 'Create Area',
             onSave: async (data) => {
                 try {
                     const payload = { name: data['area-name'], description: data['area-description'] || null };
                     const fixed = data['area-olt'] === 'fixed';
+                    if (choose && !fixed) payload.popAreaId = Number(data['area-pop']) || null;
                     if (area) await request(`/api/topology/areas/${area.id}`, { method: 'PATCH', body: JSON.stringify({ ...payload, oltId: fixed ? oltId : null }) });
                     else await request(fixed ? `/api/topology/olts/${oltId}/areas` : '/api/topology/areas', { method: 'POST', body: JSON.stringify(payload) });
                     // An area without an OLT would not be in the list otherwise.
